@@ -1,42 +1,133 @@
 import AppKit
+import Combine
 import ServiceManagement
 
-struct Note: Identifiable, Equatable {
+/// Lightweight tab metadata published to SwiftUI.
+struct NoteTab: Identifiable, Equatable {
     let id: String
-    var text: String
+    var title: String
     var created: Date
+}
 
+enum Note {
     private static let prefixPattern = try! NSRegularExpression(
         pattern: #"^[\s#>*+•-]*(\d+[.)]\s*)?(\[[ xX]\]\s*)?"#
     )
 
     /// First non-empty line, stripped of Markdown markers.
-    var title: String {
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            let line = String(raw)
-            let ns = line as NSString
-            let match = Note.prefixPattern.firstMatch(in: line, range: NSRange(location: 0, length: ns.length))
-            let stripped = ns.substring(from: match?.range.length ?? 0).trimmingCharacters(in: .whitespaces)
-            if !stripped.isEmpty { return String(stripped.prefix(28)) }
+    /// Scans line by line without splitting the full document.
+    static func title(from text: String) -> String {
+        var lineStart = text.startIndex
+        let end = text.endIndex
+
+        while lineStart < end {
+            let lineEnd = text[lineStart..<end].firstIndex(of: "\n") ?? end
+            if lineStart < lineEnd {
+                let line = String(text[lineStart..<lineEnd])
+                let ns = line as NSString
+                let match = prefixPattern.firstMatch(in: line, range: NSRange(location: 0, length: ns.length))
+                let stripped = ns.substring(from: match?.range.length ?? 0)
+                    .trimmingCharacters(in: .whitespaces)
+                if !stripped.isEmpty {
+                    return String(stripped.prefix(28))
+                }
+            }
+            guard lineEnd < end else { break }
+            lineStart = text.index(after: lineEnd)
         }
         return "Untitled"
     }
 
-    var isBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    static func isBlank(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy { CharacterSet.whitespacesAndNewlines.contains($0) }
+    }
+}
+
+/// Lightweight observable state isolated to FooterView so stats and save-indicator
+/// updates never invalidate ContentView or the tab bar.
+@MainActor
+final class FooterState: ObservableObject {
+    @Published private(set) var wordCount: Int = 0
+    @Published private(set) var charCount: Int = 0
+    @Published private(set) var isSaving: Bool = false
+
+    private var statsWork: DispatchWorkItem?
+    private let statsDelay: TimeInterval
+
+    init(statsDelay: TimeInterval = 0.12) {
+        self.statsDelay = statsDelay
+    }
+
+    var statsText: String {
+        "\(wordCount) \(wordCount == 1 ? "word" : "words") · \(charCount) chars"
+    }
+
+    /// Zero-allocation streaming word and character counter.
+    /// Matches `text.split { $0.isWhitespace || $0.isNewline }.count` and `text.count`.
+    nonisolated static func countStats(in text: String) -> (words: Int, chars: Int) {
+        var words = 0
+        var chars = 0
+        var inWord = false
+
+        for ch in text {
+            chars += 1
+            if ch.isWhitespace || ch.isNewline {
+                inWord = false
+            } else if !inWord {
+                words += 1
+                inWord = true
+            }
+        }
+        return (words, chars)
+    }
+
+    func updateStatsImmediately(for text: String) {
+        statsWork?.cancel()
+        statsWork = nil
+        applyStats(for: text)
+    }
+
+    func scheduleStatsUpdate(textProvider: @escaping () -> String) {
+        statsWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.statsWork = nil
+            self.applyStats(for: textProvider())
+        }
+        statsWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + statsDelay, execute: work)
+    }
+
+    func setSaving(_ saving: Bool) {
+        if isSaving != saving {
+            isSaving = saving
+        }
+    }
+
+    private func applyStats(for text: String) {
+        let (words, chars) = Self.countStats(in: text)
+        if wordCount != words { wordCount = words }
+        if charCount != chars { charCount = chars }
+    }
 }
 
 /// Keeps notes as plain `.md` files in
 /// ~/Library/Application Support/MenuNotes/Notes and saves them as you type.
 @MainActor
 final class NoteStore: ObservableObject {
-    @Published private(set) var notes: [Note] = []
+    @Published private(set) var tabs: [NoteTab] = []
     @Published private(set) var selectedID: String = ""
-    @Published private(set) var isSaving = false
+    @Published private(set) var externalRevision: Int = 0
 
+    let footer: FooterState
     let folder: URL
+
+    private var bodies: [String: String] = [:]
+    private var indexByID: [String: Int] = [:]
     private var pendingSaves: [String: DispatchWorkItem] = [:]
     private let fm = FileManager.default
-    private let saveDelay: TimeInterval = 0.4
+    private let defaults: UserDefaults
+    private let saveDelay: TimeInterval
 
     private enum Keys {
         static let order = "noteOrder"
@@ -44,71 +135,103 @@ final class NoteStore: ObservableObject {
         static let launched = "hasLaunchedBefore"
     }
 
-    init() {
-        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        folder = support.appendingPathComponent("MenuNotes/Notes", isDirectory: true)
-        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    init(
+        folder: URL? = nil,
+        defaults: UserDefaults = .standard,
+        saveDelay: TimeInterval = 0.4,
+        statsDelay: TimeInterval = 0.12
+    ) {
+        self.defaults = defaults
+        self.saveDelay = saveDelay
+        self.footer = FooterState(statsDelay: statsDelay)
+
+        if let folder {
+            self.folder = folder
+        } else {
+            let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            self.folder = support.appendingPathComponent("MenuNotes/Notes", isDirectory: true)
+        }
+        try? fm.createDirectory(at: self.folder, withIntermediateDirectories: true)
 
         load()
-        if notes.isEmpty {
-            let first = !UserDefaults.standard.bool(forKey: Keys.launched)
+        if tabs.isEmpty {
+            let first = !defaults.bool(forKey: Keys.launched)
             createNote(text: first ? Note.welcome : "")
-            UserDefaults.standard.set(true, forKey: Keys.launched)
+            defaults.set(true, forKey: Keys.launched)
         }
-        let saved = UserDefaults.standard.string(forKey: Keys.selected) ?? ""
-        selectedID = notes.contains { $0.id == saved } ? saved : notes[0].id
+        let saved = defaults.string(forKey: Keys.selected) ?? ""
+        selectedID = indexByID[saved] != nil ? saved : tabs[0].id
+        footer.updateStatsImmediately(for: text(for: selectedID))
     }
 
-    var selected: Note? { notes.first { $0.id == selectedID } }
+    var selected: NoteTab? {
+        guard let i = indexByID[selectedID], tabs.indices.contains(i) else { return nil }
+        return tabs[i]
+    }
+
+    var isSaving: Bool { footer.isSaving }
 
     // MARK: Editing
 
     func text(for id: String) -> String {
-        notes.first { $0.id == id }?.text ?? ""
+        bodies[id] ?? ""
     }
 
     func update(_ id: String, text: String) {
-        guard let i = notes.firstIndex(where: { $0.id == id }), notes[i].text != text else { return }
-        notes[i].text = text
+        guard let i = indexByID[id] else { return }
+        bodies[id] = text
+        let newTitle = Note.title(from: text)
+        if tabs[i].title != newTitle {
+            tabs[i].title = newTitle
+        }
+        if id == selectedID {
+            footer.scheduleStatsUpdate { [weak self] in
+                self?.bodies[id] ?? ""
+            }
+        }
         scheduleSave(id)
     }
 
     func newNote() {
         // Don't pile up blank tabs: reuse the current one if it's empty.
-        if let current = selected, current.isBlank { return }
+        if let current = selected, Note.isBlank(text(for: current.id)) { return }
         createNote(text: "")
     }
 
     func select(_ id: String) {
-        guard id != selectedID, notes.contains(where: { $0.id == id }) else { return }
+        guard id != selectedID, indexByID[id] != nil else { return }
         let previous = selectedID
         selectedID = id
-        UserDefaults.standard.set(id, forKey: Keys.selected)
+        defaults.set(id, forKey: Keys.selected)
         discardIfBlank(previous)
+        footer.updateStatsImmediately(for: text(for: selectedID))
     }
 
     func select(index: Int) {
-        guard notes.indices.contains(index) else { return }
-        select(notes[index].id)
+        guard tabs.indices.contains(index) else { return }
+        select(tabs[index].id)
     }
 
     func selectAdjacent(_ offset: Int) {
-        guard let i = notes.firstIndex(where: { $0.id == selectedID }), notes.count > 1 else { return }
-        select(notes[(i + offset + notes.count) % notes.count].id)
+        guard let i = indexByID[selectedID], tabs.count > 1 else { return }
+        select(tabs[(i + offset + tabs.count) % tabs.count].id)
     }
 
     /// Moves the note's file to the Trash so it can be recovered.
     func delete(_ id: String) {
-        guard let i = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = indexByID[id] else { return }
         cancelSave(id)
         try? fm.trashItem(at: url(for: id), resultingItemURL: nil)
-        notes.remove(at: i)
+        tabs.remove(at: i)
+        bodies.removeValue(forKey: id)
+        rebuildIndex()
         saveOrder()
-        if notes.isEmpty {
+        if tabs.isEmpty {
             createNote(text: "")
         } else if selectedID == id {
-            selectedID = notes[min(i, notes.count - 1)].id
-            UserDefaults.standard.set(selectedID, forKey: Keys.selected)
+            selectedID = tabs[min(i, tabs.count - 1)].id
+            defaults.set(selectedID, forKey: Keys.selected)
+            footer.updateStatsImmediately(for: text(for: selectedID))
         }
     }
 
@@ -134,52 +257,95 @@ final class NoteStore: ObservableObject {
             write(id)
         }
         pendingSaves.removeAll()
-        isSaving = false
+        footer.setSaving(false)
     }
 
     /// Picks up files that were added or edited outside the app.
     func reloadFromDisk() {
         guard pendingSaves.isEmpty else { return }
-        let before = notes
-        load()
-        if notes.isEmpty { notes = before; return }
-        if !notes.contains(where: { $0.id == selectedID }) { selectedID = notes[0].id }
+        let (loadedTabs, loadedBodies) = readNotesFromDisk()
+        guard !loadedTabs.isEmpty else { return }
+
+        let tabsChanged = loadedTabs != tabs
+        let bodiesChanged = loadedBodies != bodies
+        guard tabsChanged || bodiesChanged else { return }
+
+        bodies = loadedBodies
+        if tabsChanged {
+            tabs = loadedTabs
+            rebuildIndex()
+        }
+        if indexByID[selectedID] == nil {
+            selectedID = tabs[0].id
+        }
+        externalRevision &+= 1
+        footer.updateStatsImmediately(for: text(for: selectedID))
     }
 
     private func load() {
+        let (loadedTabs, loadedBodies) = readNotesFromDisk()
+        tabs = loadedTabs
+        bodies = loadedBodies
+        rebuildIndex()
+    }
+
+    private func readNotesFromDisk() -> ([NoteTab], [String: String]) {
         let urls = (try? fm.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: [.creationDateKey], options: [.skipsHiddenFiles]
         )) ?? []
-        var loaded: [Note] = urls.filter { $0.pathExtension.lowercased() == "md" }.compactMap { url in
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+
+        var loadedTabs: [NoteTab] = []
+        var loadedBodies: [String: String] = [:]
+
+        for url in urls where url.pathExtension.lowercased() == "md" {
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            let id = url.deletingPathExtension().lastPathComponent
             let created = (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
-            return Note(id: url.deletingPathExtension().lastPathComponent, text: text, created: created)
+            loadedTabs.append(NoteTab(id: id, title: Note.title(from: text), created: created))
+            loadedBodies[id] = text
         }
-        let order = UserDefaults.standard.stringArray(forKey: Keys.order) ?? []
-        loaded.sort { a, b in
+
+        let order = defaults.stringArray(forKey: Keys.order) ?? []
+        loadedTabs.sort { a, b in
             let ia = order.firstIndex(of: a.id) ?? .max
             let ib = order.firstIndex(of: b.id) ?? .max
             return ia != ib ? ia < ib : a.created < b.created
         }
-        notes = loaded
+        return (loadedTabs, loadedBodies)
+    }
+
+    private func rebuildIndex() {
+        var map: [String: Int] = Dictionary(minimumCapacity: tabs.count)
+        for (i, tab) in tabs.enumerated() {
+            map[tab.id] = i
+        }
+        indexByID = map
     }
 
     private func createNote(text: String) {
-        let note = Note(id: Self.makeID(), text: text, created: Date())
-        notes.append(note)
-        write(note.id)
+        let id = Self.makeID()
+        let tab = NoteTab(id: id, title: Note.title(from: text), created: Date())
+        bodies[id] = text
+        tabs.append(tab)
+        indexByID[id] = tabs.count - 1
+        write(id)
         saveOrder()
         let previous = selectedID
-        selectedID = note.id
-        UserDefaults.standard.set(note.id, forKey: Keys.selected)
+        selectedID = id
+        defaults.set(id, forKey: Keys.selected)
         discardIfBlank(previous)
+        footer.updateStatsImmediately(for: text)
     }
 
     private func discardIfBlank(_ id: String) {
-        guard notes.count > 1, let i = notes.firstIndex(where: { $0.id == id }), notes[i].isBlank else { return }
+        guard tabs.count > 1,
+              let i = indexByID[id],
+              Note.isBlank(bodies[id] ?? "") else { return }
         cancelSave(id)
         try? fm.removeItem(at: url(for: id))
-        notes.remove(at: i)
+        tabs.remove(at: i)
+        bodies.removeValue(forKey: id)
+        rebuildIndex()
         saveOrder()
     }
 
@@ -189,30 +355,30 @@ final class NoteStore: ObservableObject {
             guard let self else { return }
             self.pendingSaves[id] = nil
             self.write(id)
-            self.isSaving = !self.pendingSaves.isEmpty
+            self.footer.setSaving(!self.pendingSaves.isEmpty)
         }
         pendingSaves[id] = work
-        isSaving = true
+        footer.setSaving(true)
         DispatchQueue.main.asyncAfter(deadline: .now() + saveDelay, execute: work)
     }
 
     private func cancelSave(_ id: String) {
         pendingSaves[id]?.cancel()
         pendingSaves[id] = nil
-        isSaving = !pendingSaves.isEmpty
+        footer.setSaving(!pendingSaves.isEmpty)
     }
 
     private func write(_ id: String) {
-        guard let note = notes.first(where: { $0.id == id }) else { return }
+        guard let text = bodies[id] else { return }
         do {
-            try note.text.write(to: url(for: id), atomically: true, encoding: .utf8)
+            try text.write(to: url(for: id), atomically: true, encoding: .utf8)
         } catch {
             NSLog("MenuNotes: failed to save \(id): \(error)")
         }
     }
 
     private func saveOrder() {
-        UserDefaults.standard.set(notes.map(\.id), forKey: Keys.order)
+        defaults.set(tabs.map(\.id), forKey: Keys.order)
     }
 
     private func url(for id: String) -> URL {

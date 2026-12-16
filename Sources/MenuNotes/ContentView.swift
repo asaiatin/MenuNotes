@@ -13,19 +13,18 @@ struct ContentView: View {
         VStack(spacing: 0) {
             header
             Divider().opacity(0.6)
-            if let note = store.selected {
+            if let tab = store.selected {
                 EditorView(
-                    text: Binding(
-                        get: { store.text(for: note.id) },
-                        set: { store.update(note.id, text: $0) }
-                    ),
-                    noteID: note.id,
+                    noteID: tab.id,
+                    externalRevision: store.externalRevision,
                     fontSize: fontSize,
                     monospaced: monospaced,
+                    textForNote: { store.text(for: $0) },
+                    onTextChange: { store.update(tab.id, text: $0) },
                     onEscape: ui.close
                 )
             }
-            footer
+            FooterView(state: store.footer)
         }
         .frame(width: Self.size.width, height: Self.size.height)
     }
@@ -37,14 +36,14 @@ struct ContentView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 2) {
-                        ForEach(store.notes) { note in
+                        ForEach(store.tabs) { tab in
                             TabPill(
-                                title: note.title,
-                                isSelected: note.id == store.selectedID,
-                                select: { store.select(note.id) },
-                                delete: { store.delete(note.id) }
+                                title: tab.title,
+                                isSelected: tab.id == store.selectedID,
+                                select: { store.select(tab.id) },
+                                delete: { store.delete(tab.id) }
                             )
-                            .id(note.id)
+                            .id(tab.id)
                         }
                     }
                     .padding(.horizontal, 6)
@@ -99,36 +98,33 @@ struct ContentView: View {
         .help("More")
     }
 
-    // MARK: Footer
+}
 
-    private var footer: some View {
+// MARK: - Components
+
+private struct FooterView: View {
+    @ObservedObject var state: FooterState
+
+    var body: some View {
         HStack {
-            Text(stats)
+            Text(state.statsText)
                 .monospacedDigit()
             Spacer()
             HStack(spacing: 5) {
                 Circle()
-                    .fill(store.isSaving ? Color.orange : Color.green)
+                    .fill(state.isSaving ? Color.orange : Color.green)
                     .frame(width: 5, height: 5)
                     .opacity(0.8)
-                Text(store.isSaving ? "Saving" : "Saved")
+                Text(state.isSaving ? "Saving" : "Saved")
             }
-            .animation(.easeInOut(duration: 0.2), value: store.isSaving)
+            .animation(.easeInOut(duration: 0.2), value: state.isSaving)
         }
         .font(.system(size: 11))
         .foregroundStyle(.tertiary)
         .padding(.horizontal, 14)
         .frame(height: 28)
     }
-
-    private var stats: String {
-        let text = store.selected?.text ?? ""
-        let words = text.split { $0.isWhitespace || $0.isNewline }.count
-        return "\(words) \(words == 1 ? "word" : "words") · \(text.count) chars"
-    }
 }
-
-// MARK: - Components
 
 private struct TabPill: View {
     let title: String

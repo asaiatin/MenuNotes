@@ -3,10 +3,12 @@ import SwiftUI
 
 /// Bridges SmartTextView into SwiftUI.
 struct EditorView: NSViewRepresentable {
-    @Binding var text: String
     let noteID: String
+    let externalRevision: Int
     let fontSize: Double
     let monospaced: Bool
+    let textForNote: (String) -> String
+    let onTextChange: (String) -> Void
     let onEscape: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -18,6 +20,8 @@ struct EditorView: NSViewRepresentable {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
+
+        let initialText = textForNote(noteID)
 
         let tv = SmartTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
         tv.minSize = .zero
@@ -31,11 +35,12 @@ struct EditorView: NSViewRepresentable {
         tv.onEscape = onEscape
         tv.configure()
         tv.delegate = context.coordinator
-        tv.string = text
+        tv.string = initialText
         tv.applyAppearance()
-        tv.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        tv.setSelectedRange(NSRange(location: (initialText as NSString).length, length: 0))
 
         context.coordinator.noteID = noteID
+        context.coordinator.externalRevision = externalRevision
         scroll.documentView = tv
         return scroll
     }
@@ -53,31 +58,38 @@ struct EditorView: NSViewRepresentable {
 
         if context.coordinator.noteID != noteID {
             // Switched notes: load fresh text, reset undo, put cursor at the end.
+            let text = textForNote(noteID)
             context.coordinator.noteID = noteID
+            context.coordinator.externalRevision = externalRevision
             tv.string = text
             tv.undoManager?.removeAllActions()
             let end = NSRange(location: (text as NSString).length, length: 0)
             tv.setSelectedRange(end)
             tv.scrollRangeToVisible(end)
             tv.focus()
-        } else if tv.string != text {
+        } else if context.coordinator.externalRevision != externalRevision {
             // Changed on disk while not being edited.
-            let sel = tv.selectedRange()
-            tv.string = text
-            tv.undoManager?.removeAllActions()
-            tv.setSelectedRange(NSRange(location: min(sel.location, (text as NSString).length), length: 0))
+            let text = textForNote(noteID)
+            context.coordinator.externalRevision = externalRevision
+            if tv.string != text {
+                let sel = tv.selectedRange()
+                tv.string = text
+                tv.undoManager?.removeAllActions()
+                tv.setSelectedRange(NSRange(location: min(sel.location, (text as NSString).length), length: 0))
+            }
         }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: EditorView
         var noteID = ""
+        var externalRevision = 0
 
         init(_ parent: EditorView) { self.parent = parent }
 
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
-            parent.text = tv.string
+            parent.onTextChange(tv.string)
         }
     }
 }
