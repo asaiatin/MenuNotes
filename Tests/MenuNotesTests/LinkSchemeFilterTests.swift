@@ -52,6 +52,7 @@ final class LinkSchemeFilterTests: XCTestCase {
     func testSmartTextViewOnlyAttachesLinkAttributesForAllowedSchemes() throws {
         let textView = SmartTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         textView.configure()
+        textView.linkDetectionDebounceInterval = 0.01
         textView.string = [
             "https://example.com",
             "http://example.org",
@@ -61,7 +62,14 @@ final class LinkSchemeFilterTests: XCTestCase {
             "ssh://host.local",
             "shortcuts://run-shortcut?name=Demo",
         ].joined(separator: "\n")
+
+        let linksApplied = expectation(description: "Debounced link detection applied")
+        textView.onLinkDetectionResult = { _, applied in
+            if applied { linksApplied.fulfill() }
+        }
         textView.applyAppearance()
+        wait(for: [linksApplied], timeout: 2.0)
+        textView.onLinkDetectionResult = nil
 
         let storage = try XCTUnwrap(textView.textStorage)
         let nsText = textView.string as NSString
