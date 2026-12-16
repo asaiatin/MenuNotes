@@ -232,10 +232,10 @@ enum ThemeColors {
         }
     }
 
-    static var footerMetadataNSColor: NSColor { nsColor(for: .footerMetadata) }
-    static var headingMarkerNSColor: NSColor { nsColor(for: .headingMarker) }
-    static var checkedCheckboxNSColor: NSColor { nsColor(for: .checkedCheckbox) }
-    static var completedTaskTextNSColor: NSColor { nsColor(for: .completedTaskText) }
+    static let footerMetadataNSColor: NSColor = nsColor(for: .footerMetadata)
+    static let headingMarkerNSColor: NSColor = nsColor(for: .headingMarker)
+    static let checkedCheckboxNSColor: NSColor = nsColor(for: .checkedCheckbox)
+    static let completedTaskTextNSColor: NSColor = nsColor(for: .completedTaskText)
 
     // MARK: - SwiftUI Colors
 

@@ -26,8 +26,9 @@ struct Note: Identifiable, Equatable {
     var isBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
-/// Keeps notes as plain `.md` files in
-/// ~/Library/Application Support/MenuNotes/Notes and saves them as you type.
+/// Keeps notes as plain `.md` files in the app's sandboxed Application Support
+/// container (`~/Library/Containers/<BUNDLE_ID>/Data/Library/Application Support/MenuNotes/Notes`)
+/// and saves them as you type.
 @MainActor
 final class NoteStore: ObservableObject {
     @Published private(set) var notes: [Note] = []
@@ -211,12 +212,17 @@ final class NoteStore: ObservableObject {
             return Note(id: id, text: text, created: created)
         }
         let order = UserDefaults.standard.stringArray(forKey: Keys.order) ?? []
-        loaded.sort { a, b in
-            let ia = order.firstIndex(of: a.id) ?? .max
-            let ib = order.firstIndex(of: b.id) ?? .max
+        Self.sortNotes(&loaded, order: order)
+        notes = loaded
+    }
+
+    nonisolated static func sortNotes(_ notes: inout [Note], order: [String]) {
+        let orderIndex = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        notes.sort { a, b in
+            let ia = orderIndex[a.id] ?? .max
+            let ib = orderIndex[b.id] ?? .max
             return ia != ib ? ia < ib : a.created < b.created
         }
-        notes = loaded
     }
 
     private func createNote(text: String) {
@@ -464,8 +470,12 @@ extension Note {
     - ⌥⌘N  show or hide from anywhere
     - ⌘N  new note, ⌘1–9 jump to a note
     - ⌘[ and ⌘]  previous and next note
+    - ⇧⌘P  pin or unpin window
+    - ⇧⌘C  copy note, ⇧⌘R  show in Finder, ⌘⌫  delete note
+    - ⇧⌘M  monospaced font, ⇧⌘L  launch at login
     - ⌘+ and ⌘−  text size
     - ⌘F  find, Esc  close
+    - ⌃Tab / ⌃⇧Tab  move focus out of editor to header controls
 
     Notes are plain Markdown files. Open ··· → Show in Finder to see them.
     """

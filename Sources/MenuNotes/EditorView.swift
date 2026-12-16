@@ -20,6 +20,13 @@ struct EditorView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
+        makeScrollView(
+            coordinator: context.coordinator,
+            appearance: appearanceState(from: context.environment)
+        )
+    }
+
+    func makeScrollView(coordinator: Coordinator, appearance: AppearanceState? = nil) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
@@ -38,36 +45,47 @@ struct EditorView: NSViewRepresentable {
         tv.monospaced = monospaced
         tv.onEscape = onEscape
         tv.configure()
-        tv.delegate = context.coordinator
-        tv.string = text
+        tv.delegate = coordinator
         tv.applyAppearance()
+        tv.string = text
         tv.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
 
-        context.coordinator.noteID = noteID
-        context.coordinator.appearanceState = appearanceState(from: context.environment)
+        coordinator.noteID = noteID
+        coordinator.appearanceState = appearance
         scroll.documentView = tv
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.parent = self
+        updateScrollView(
+            scroll,
+            coordinator: context.coordinator,
+            appearance: appearanceState(from: context.environment)
+        )
+    }
+
+    func updateScrollView(_ scroll: NSScrollView, coordinator: Coordinator, appearance: AppearanceState? = nil) {
+        coordinator.parent = self
         guard let tv = scroll.documentView as? SmartTextView else { return }
         tv.onEscape = onEscape
 
-        let currentAppearance = appearanceState(from: context.environment)
+        let appearanceChanged = appearance != nil && coordinator.appearanceState != appearance
         if tv.baseFontSize != fontSize
             || tv.monospaced != monospaced
-            || context.coordinator.appearanceState != currentAppearance
+            || appearanceChanged
         {
             tv.baseFontSize = fontSize
             tv.monospaced = monospaced
-            context.coordinator.appearanceState = currentAppearance
+            if let appearance {
+                coordinator.appearanceState = appearance
+            }
             tv.applyAppearance()
         }
 
-        if context.coordinator.noteID != noteID {
+        if coordinator.noteID != noteID {
             // Switched notes: load fresh text, reset undo, put cursor at the end.
-            context.coordinator.noteID = noteID
+            coordinator.noteID = noteID
+            tv.invalidateLinkDetection()
             tv.string = text
             tv.refreshCheckboxAccessibilityElements(resetExisting: true)
             tv.undoManager?.removeAllActions()
@@ -78,6 +96,7 @@ struct EditorView: NSViewRepresentable {
         } else if tv.string != text {
             // Changed on disk while not being edited.
             let sel = tv.selectedRange()
+            tv.invalidateLinkDetection()
             tv.string = text
             tv.refreshCheckboxAccessibilityElements(resetExisting: true)
             tv.undoManager?.removeAllActions()
