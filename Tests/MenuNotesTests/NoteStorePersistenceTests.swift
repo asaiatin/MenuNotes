@@ -183,4 +183,45 @@ final class NoteStorePersistenceTests: XCTestCase {
         XCTAssertLessThan(newNoteDuration, 0.05, "newNote() blocked main thread for \(newNoteDuration)s")
         XCTAssertLessThan(deleteDuration, 0.05, "delete() blocked main thread for \(deleteDuration)s")
     }
+
+    @MainActor
+    func testWriteFailureWithPercentSpecifiersInFilenameDoesNotCrash() async throws {
+        let noteIDs = ["%x-%x", "%@-%s-%n"]
+        var fileURLs: [String: URL] = [:]
+        for noteID in noteIDs {
+            fileURLs[noteID] = try seedNote(id: noteID, text: "initial")
+        }
+
+        let store = NoteStore(folder: tempFolder, saveDelay: 10.0)
+        for noteID in noteIDs {
+            XCTAssertTrue(store.notes.contains(where: { $0.id == noteID }))
+        }
+
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tempFolder.path)
+            for fileURL in fileURLs.values {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: fileURL.path)
+            }
+        }
+
+        for fileURL in fileURLs.values {
+            try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: fileURL.path)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: tempFolder.path)
+
+        for noteID in noteIDs {
+            store.update(noteID, text: "updated")
+        }
+        store.flushSynchronously()
+        try await waitUntilNotSaving(store)
+
+        for (noteID, fileURL) in fileURLs {
+            let onDisk = try String(contentsOf: fileURL, encoding: .utf8)
+            XCTAssertEqual(
+                onDisk,
+                "initial",
+                "Expected write failure for \(noteID) so the NSLog error path is exercised"
+            )
+        }
+    }
 }

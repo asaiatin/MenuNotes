@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import ServiceManagement
 
 struct Note: Identifiable, Equatable, Sendable {
@@ -67,7 +68,7 @@ final class NoteStore: ObservableObject {
         folder: URL? = nil,
         saveDelay: TimeInterval = 0.4,
         defaults: UserDefaults = .standard,
-        fileReader: @escaping @Sendable (URL) -> String? = { try? String(contentsOf: $0, encoding: .utf8) }
+        fileReader: @escaping @Sendable (URL) -> String? = { NoteStore.readRegularUTF8File(at: $0, maxSize: NoteStore.maxNoteFileSize) }
     ) {
         self.saveDelay = saveDelay
         self.defaults = defaults
@@ -135,9 +136,15 @@ final class NoteStore: ObservableObject {
         invalidateReloads()
         cancelSave(id)
         fileSignatures.removeValue(forKey: id)
-        let targetURL = url(for: id)
-        enqueueDiskOperation {
-            try? FileManager.default.trashItem(at: targetURL, resultingItemURL: nil)
+        if Self.isValidNoteID(id) {
+            let folderURL = folder
+            enqueueDiskOperation {
+                guard let targetURL = Self.validatedNoteURL(for: id, in: folderURL) else {
+                    NSLog("MenuNotes: refusing to delete %@: unsafe target path", id)
+                    return
+                }
+                try? FileManager.default.trashItem(at: targetURL, resultingItemURL: nil)
+            }
         }
         notes.remove(at: i)
         saveOrder()
@@ -156,9 +163,10 @@ final class NoteStore: ObservableObject {
 
     func revealInFinder() {
         flush()
-        let targetURL = selected.map { url(for: $0.id) }
+        let selectedID = selected?.id
         let folderURL = folder
         ioQueue.async {
+            let targetURL = selectedID.flatMap { Self.validatedNoteURL(for: $0, in: folderURL) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     if let targetURL {
@@ -252,11 +260,15 @@ final class NoteStore: ObservableObject {
 
     private nonisolated static func fileSignature(for url: URL) -> FileSignature? {
         let keys: Set<URLResourceKey> = [
+            .isRegularFileKey,
+            .isSymbolicLinkKey,
             .creationDateKey,
             .contentModificationDateKey,
             .fileSizeKey
         ]
         guard let values = try? url.resourceValues(forKeys: keys),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true,
               let modified = values.contentModificationDate,
               let size = values.fileSize else {
             return nil
@@ -272,14 +284,17 @@ final class NoteStore: ObservableObject {
         fileReader: @Sendable (URL) -> String?
     ) -> ReloadResult {
         let fm = FileManager()
-        let directoryKeys: [URLResourceKey] = [
+        let canonicalFolder = canonicalFolderURL(for: folder)
+        let resourceKeys: Set<URLResourceKey> = [
+            .isRegularFileKey,
+            .isSymbolicLinkKey,
             .creationDateKey,
             .contentModificationDateKey,
             .fileSizeKey
         ]
         let urls = (try? fm.contentsOfDirectory(
-            at: folder,
-            includingPropertiesForKeys: directoryKeys,
+            at: canonicalFolder,
+            includingPropertiesForKeys: Array(resourceKeys),
             options: [.skipsHiddenFiles]
         )) ?? []
 
@@ -290,7 +305,22 @@ final class NoteStore: ObservableObject {
             if Task.isCancelled { return ReloadResult(notes: [], signatures: [:]) }
 
             let id = url.deletingPathExtension().lastPathComponent
-            let signature = fileSignature(for: url)
+            guard isValidNoteID(id) else { continue }
+            guard let values = try? url.resourceValues(forKeys: resourceKeys),
+                  values.isSymbolicLink != true,
+                  values.isRegularFile == true else {
+                continue
+            }
+            if let fileSize = values.fileSize, fileSize > maxNoteFileSize {
+                continue
+            }
+
+            let signature: FileSignature?
+            if let modified = values.contentModificationDate, let size = values.fileSize {
+                signature = FileSignature(modified: modified, size: size, created: values.creationDate)
+            } else {
+                signature = nil
+            }
 
             if let signature,
                let cachedSig = cachedSignatures[id],
@@ -302,9 +332,7 @@ final class NoteStore: ObservableObject {
             }
 
             guard let text = fileReader(url) else { continue }
-            let created = signature?.created
-                ?? (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate)
-                ?? .distantPast
+            let created = values.creationDate ?? .distantPast
             loaded.append(Note(id: id, text: text, created: created))
             if let signature {
                 signatures[id] = signature
@@ -343,9 +371,15 @@ final class NoteStore: ObservableObject {
         invalidateReloads()
         cancelSave(id)
         fileSignatures.removeValue(forKey: id)
-        let targetURL = url(for: id)
-        enqueueDiskOperation {
-            try? FileManager.default.removeItem(at: targetURL)
+        if Self.isValidNoteID(id) {
+            let folderURL = folder
+            enqueueDiskOperation {
+                guard let targetURL = Self.validatedNoteURL(for: id, in: folderURL) else {
+                    NSLog("MenuNotes: refusing to discard %@: unsafe target path", id)
+                    return
+                }
+                try? FileManager.default.removeItem(at: targetURL)
+            }
         }
         notes.remove(at: i)
         saveOrder()
@@ -373,17 +407,21 @@ final class NoteStore: ObservableObject {
     }
 
     private func write(_ id: String) {
-        guard let note = notes.first(where: { $0.id == id }) else { return }
+        guard let note = notes.first(where: { $0.id == id }), Self.isValidNoteID(id) else { return }
         let text = note.text
-        let destination = url(for: id)
+        let folderURL = folder
         enqueueDiskOperation(
             isWrite: true,
             operation: { () -> FileSignature? in
+                guard let destination = Self.validatedNoteURL(for: id, in: folderURL) else {
+                    NSLog("MenuNotes: refusing to save %@: unsafe target path", id)
+                    return nil
+                }
                 do {
                     try text.write(to: destination, atomically: true, encoding: .utf8)
                     return Self.fileSignature(for: destination)
                 } catch {
-                    NSLog("MenuNotes: failed to save \(id): \(error)")
+                    NSLog("MenuNotes: failed to save %@: %@", id, String(describing: error))
                     return nil
                 }
             },
@@ -441,8 +479,111 @@ final class NoteStore: ObservableObject {
         defaults.set(notes.map(\.id), forKey: Keys.order)
     }
 
-    private func url(for id: String) -> URL {
-        folder.appendingPathComponent(id).appendingPathExtension("md")
+    nonisolated static let maxNoteFileSize = 10 * 1024 * 1024
+
+    nonisolated static func isValidNoteID(_ id: String) -> Bool {
+        guard !id.isEmpty, id != ".", id != ".." else { return false }
+        return !id.contains("/") && !id.contains("\\") && !id.contains("\0")
+    }
+
+    nonisolated static func canonicalFolderURL(for folder: URL) -> URL {
+        folder.resolvingSymlinksInPath().standardizedFileURL
+    }
+
+    nonisolated static func validatedNoteURL(for id: String, in folder: URL) -> URL? {
+        guard isValidNoteID(id) else { return nil }
+
+        let canonicalFolder = canonicalFolderURL(for: folder)
+        var folderStat = stat()
+        let folderStatus = canonicalFolder.withUnsafeFileSystemRepresentation { cPath -> Int32 in
+            guard let cPath else {
+                errno = EINVAL
+                return -1
+            }
+            return Darwin.lstat(cPath, &folderStat)
+        }
+        guard folderStatus == 0, (folderStat.st_mode & S_IFMT) == S_IFDIR else {
+            return nil
+        }
+
+        let candidate = canonicalFolder
+            .appendingPathComponent(id, isDirectory: false)
+            .appendingPathExtension("md")
+            .standardizedFileURL
+
+        guard candidate.lastPathComponent == "\(id).md",
+              candidate.deletingLastPathComponent().standardizedFileURL.path == canonicalFolder.path else {
+            return nil
+        }
+
+        var entryStat = stat()
+        let (entryStatus, entryErrno) = candidate.withUnsafeFileSystemRepresentation { cPath -> (Int32, Int32) in
+            guard let cPath else {
+                return (-1, EINVAL)
+            }
+            let status = Darwin.lstat(cPath, &entryStat)
+            return (status, status == 0 ? 0 : errno)
+        }
+
+        if entryStatus == 0 {
+            guard (entryStat.st_mode & S_IFMT) == S_IFREG else {
+                return nil
+            }
+            return candidate
+        }
+
+        if entryErrno == ENOENT {
+            return candidate
+        }
+
+        return nil
+    }
+
+    nonisolated static func readRegularUTF8File(at url: URL, maxSize: Int = maxNoteFileSize) -> String? {
+        guard maxSize >= 0 else { return nil }
+
+        let fd = url.withUnsafeFileSystemRepresentation { cPath -> Int32 in
+            guard let cPath else { return -1 }
+            return Darwin.open(cPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        }
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size >= 0,
+              st.st_size <= Int64(maxSize) else {
+            return nil
+        }
+
+        var data = Data()
+        if st.st_size > 0 {
+            data.reserveCapacity(Int(st.st_size))
+        }
+
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let (bytesRead, readErrno) = buffer.withUnsafeMutableBytes { rawBuffer -> (ssize_t, Int32) in
+                guard let baseAddress = rawBuffer.baseAddress else { return (-1, EINVAL) }
+                let count = Darwin.read(fd, baseAddress, rawBuffer.count)
+                return (count, count < 0 ? errno : 0)
+            }
+            if bytesRead > 0 {
+                if data.count + bytesRead > maxSize {
+                    return nil
+                }
+                data.append(contentsOf: buffer[0..<bytesRead])
+            } else if bytesRead == 0 {
+                break
+            } else if readErrno == EINTR {
+                continue
+            } else {
+                return nil
+            }
+        }
+
+        return String(data: data, encoding: .utf8)
     }
 
     private static func makeID() -> String {
@@ -465,7 +606,7 @@ enum LoginItem {
                 try SMAppService.mainApp.unregister()
             }
         } catch {
-            NSLog("MenuNotes: launch at login failed: \(error)")
+            NSLog("MenuNotes: launch at login failed: %@", String(describing: error))
         }
     }
 }
