@@ -7,7 +7,6 @@ struct ContentView: View {
     @EnvironmentObject private var ui: UIState
     @AppStorage(Settings.fontSizeKey) private var fontSize = Settings.defaultFontSize
     @AppStorage(Settings.monospacedKey) private var monospaced = false
-    @State private var launchAtLogin = LoginItem.isEnabled
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,6 +47,7 @@ struct ContentView: View {
                         }
                     }
                     .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
                 }
                 .onChange(of: store.selectedID) { id in
                     withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id) }
@@ -59,7 +59,7 @@ struct ContentView: View {
                 DispatchQueue.main.async { SmartTextView.active?.focus() }
             }
             IconButton(symbol: ui.pinned ? "pin.fill" : "pin",
-                       help: ui.pinned ? "Unpin (closes when you click away)" : "Pin (stay open)",
+                       help: ui.pinned ? "Unpin (⇧⌘P) — closes when you click away" : "Pin (⇧⌘P) — stay open",
                        active: ui.pinned) {
                 ui.pinned.toggle()
             }
@@ -73,21 +73,21 @@ struct ContentView: View {
     private var optionsMenu: some View {
         Menu {
             if let note = store.selected {
-                Button("Copy Note") { store.copyToClipboard(note.id) }
-                Button("Show in Finder") { store.revealInFinder() }
-                Button("Delete Note") { store.delete(note.id) }
+                Button("Copy Note (⇧⌘C)") { store.copyToClipboard(note.id) }
+                Button("Show in Finder (⇧⌘R)") { store.revealInFinder() }
+                Button("Delete Note (⌘⌫)") { store.delete(note.id) }
                 Divider()
             }
-            Toggle("Monospaced Font", isOn: $monospaced)
-            Button("Bigger Text") { Settings.adjustFontSize(+1) }
-            Button("Smaller Text") { Settings.adjustFontSize(-1) }
+            Toggle("Monospaced Font (⇧⌘M)", isOn: $monospaced)
+            Button("Bigger Text (⌘+)") { Settings.adjustFontSize(+1) }
+            Button("Smaller Text (⌘−)") { Settings.adjustFontSize(-1) }
             Divider()
-            Toggle("Launch at Login", isOn: Binding(
-                get: { launchAtLogin },
-                set: { LoginItem.set($0); launchAtLogin = LoginItem.isEnabled }
+            Toggle("Launch at Login (⇧⌘L)", isOn: Binding(
+                get: { ui.launchAtLogin },
+                set: { ui.setLaunchAtLogin($0) }
             ))
             Divider()
-            Button("Quit MenuNotes") { NSApp.terminate(nil) }
+            Button("Quit MenuNotes (⌘Q)") { NSApp.terminate(nil) }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .medium))
@@ -96,6 +96,7 @@ struct ContentView: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .frame(width: 26, height: 26)
+        .focusRing(RoundedRectangle(cornerRadius: 6))
         .help("More")
     }
 
@@ -152,7 +153,8 @@ private struct TabPill: View {
                 )
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AccessibleButtonStyle())
+        .focusRing(Capsule())
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Delete Note", action: delete)
@@ -178,8 +180,38 @@ private struct IconButton: View {
                 )
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AccessibleButtonStyle())
+        .focusRing(RoundedRectangle(cornerRadius: 6))
         .onHover { hovering = $0 }
         .help(help)
+    }
+}
+
+private struct AccessibleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+private struct FocusRingModifier<S: InsettableShape>: ViewModifier {
+    let shape: S
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($isFocused)
+            .overlay(
+                shape
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .opacity(isFocused ? 1 : 0)
+                    .allowsHitTesting(false)
+            )
+    }
+}
+
+private extension View {
+    func focusRing<S: InsettableShape>(_ shape: S) -> some View {
+        modifier(FocusRingModifier(shape: shape))
     }
 }

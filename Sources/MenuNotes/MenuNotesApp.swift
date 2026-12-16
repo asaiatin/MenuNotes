@@ -18,8 +18,18 @@ enum MenuNotesApp {
 @MainActor
 final class UIState: ObservableObject {
     @Published var pinned = false { didSet { onPinChange?(pinned) } }
+    @Published var launchAtLogin = LoginItem.isEnabled
     var onPinChange: ((Bool) -> Void)?
     var close: () -> Void = {}
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        LoginItem.set(enabled)
+        launchAtLogin = LoginItem.isEnabled
+    }
+
+    func toggleLaunchAtLogin() {
+        setLaunchAtLogin(!launchAtLogin)
+    }
 }
 
 @MainActor
@@ -31,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var hotKey: HotKey?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.mainMenu = MainMenu.build(store: store, closePopover: { [weak self] in self?.closePopover() })
+        NSApp.mainMenu = MainMenu.build(store: store, ui: ui, closePopover: { [weak self] in self?.closePopover() })
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
@@ -82,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func showPopover() {
         guard let button = statusItem.button else { return }
         store.reloadFromDisk()
+        ui.launchAtLogin = LoginItem.isEnabled
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
