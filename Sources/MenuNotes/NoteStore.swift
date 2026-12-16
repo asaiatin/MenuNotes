@@ -128,6 +128,9 @@ final class NoteStore: ObservableObject {
     private let fm = FileManager.default
     private let defaults: UserDefaults
     private let saveDelay: TimeInterval
+    private let ioQueue = DispatchQueue(label: "io.github.menunotes.notestore.io", qos: .utility)
+    private var inFlightOperations = 0
+    private var inFlightWrites = 0
 
     private enum Keys {
         static let order = "noteOrder"
@@ -221,7 +224,10 @@ final class NoteStore: ObservableObject {
     func delete(_ id: String) {
         guard let i = indexByID[id] else { return }
         cancelSave(id)
-        try? fm.trashItem(at: url(for: id), resultingItemURL: nil)
+        let targetURL = url(for: id)
+        enqueueDiskOperation {
+            try? FileManager.default.trashItem(at: targetURL, resultingItemURL: nil)
+        }
         tabs.remove(at: i)
         bodies.removeValue(forKey: id)
         rebuildIndex()
@@ -242,27 +248,42 @@ final class NoteStore: ObservableObject {
 
     func revealInFinder() {
         flush()
-        if let selected {
-            NSWorkspace.shared.activateFileViewerSelecting([url(for: selected.id)])
-        } else {
-            NSWorkspace.shared.open(folder)
+        let targetURL = selected.map { url(for: $0.id) }
+        let folderURL = folder
+        ioQueue.async {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let targetURL {
+                        NSWorkspace.shared.activateFileViewerSelecting([targetURL])
+                    } else {
+                        NSWorkspace.shared.open(folderURL)
+                    }
+                }
+            }
         }
     }
 
     // MARK: Persistence
 
     func flush() {
-        for (id, work) in pendingSaves {
+        let pending = pendingSaves
+        pendingSaves.removeAll()
+        for (id, work) in pending {
             work.cancel()
             write(id)
         }
-        pendingSaves.removeAll()
-        footer.setSaving(false)
+        updateIsSaving()
+    }
+
+    /// Flushes pending edits and blocks until all queued disk mutations complete.
+    func flushSynchronously() {
+        flush()
+        ioQueue.sync {}
     }
 
     /// Picks up files that were added or edited outside the app.
     func reloadFromDisk() {
-        guard pendingSaves.isEmpty else { return }
+        guard pendingSaves.isEmpty, inFlightOperations == 0 else { return }
         let (loadedTabs, loadedBodies) = readNotesFromDisk()
         guard !loadedTabs.isEmpty else { return }
 
@@ -342,7 +363,10 @@ final class NoteStore: ObservableObject {
               let i = indexByID[id],
               Note.isBlank(bodies[id] ?? "") else { return }
         cancelSave(id)
-        try? fm.removeItem(at: url(for: id))
+        let targetURL = url(for: id)
+        enqueueDiskOperation {
+            try? FileManager.default.removeItem(at: targetURL)
+        }
         tabs.remove(at: i)
         bodies.removeValue(forKey: id)
         rebuildIndex()
@@ -352,29 +376,59 @@ final class NoteStore: ObservableObject {
     private func scheduleSave(_ id: String) {
         pendingSaves[id]?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.pendingSaves[id] = nil
-            self.write(id)
-            self.footer.setSaving(!self.pendingSaves.isEmpty)
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pendingSaves[id] = nil
+                self.write(id)
+                self.updateIsSaving()
+            }
         }
         pendingSaves[id] = work
-        footer.setSaving(true)
+        updateIsSaving()
         DispatchQueue.main.asyncAfter(deadline: .now() + saveDelay, execute: work)
     }
 
     private func cancelSave(_ id: String) {
         pendingSaves[id]?.cancel()
         pendingSaves[id] = nil
-        footer.setSaving(!pendingSaves.isEmpty)
+        updateIsSaving()
     }
 
     private func write(_ id: String) {
         guard let text = bodies[id] else { return }
-        do {
-            try text.write(to: url(for: id), atomically: true, encoding: .utf8)
-        } catch {
-            NSLog("MenuNotes: failed to save \(id): \(error)")
+        let destination = url(for: id)
+        enqueueDiskOperation(isWrite: true) {
+            do {
+                try text.write(to: destination, atomically: true, encoding: .utf8)
+            } catch {
+                NSLog("MenuNotes: failed to save \(id): \(error)")
+            }
         }
+    }
+
+    private func enqueueDiskOperation(isWrite: Bool = false, _ operation: @escaping @Sendable () -> Void) {
+        inFlightOperations += 1
+        if isWrite {
+            inFlightWrites += 1
+            updateIsSaving()
+        }
+        ioQueue.async { [weak self] in
+            operation()
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.inFlightOperations = max(0, self.inFlightOperations - 1)
+                    if isWrite {
+                        self.inFlightWrites = max(0, self.inFlightWrites - 1)
+                        self.updateIsSaving()
+                    }
+                }
+            }
+        }
+    }
+
+    private func updateIsSaving() {
+        footer.setSaving(!pendingSaves.isEmpty || inFlightWrites > 0)
     }
 
     private func saveOrder() {

@@ -172,11 +172,21 @@ final class NoteStoreTests: XCTestCase {
     // MARK: - External Reload & Revision Tracking
 
     @MainActor
-    func testReloadFromDiskIncrementsExternalRevisionAndUpdatesStats() throws {
+    private func waitUntilNotSaving(_ store: NoteStore, timeout: TimeInterval = 5.0) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while store.isSaving && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(store.isSaving, "Timed out waiting for NoteStore.isSaving to become false")
+    }
+
+    @MainActor
+    func testReloadFromDiskIncrementsExternalRevisionAndUpdatesStats() async throws {
         let store = makeStore()
         let id = store.selectedID
         store.update(id, text: "# Local\nhello world")
         store.flush()
+        try await waitUntilNotSaving(store)
 
         XCTAssertEqual(store.externalRevision, 0)
 
@@ -209,7 +219,7 @@ final class NoteStoreTests: XCTestCase {
         store.reloadFromDisk()
         XCTAssertEqual(store.externalRevision, 0)
         XCTAssertEqual(store.text(for: id), "# Unsaved Edit\nlocal text")
-        store.flush()
+        store.flushSynchronously()
     }
 
     // MARK: - Tab Lifecycle & Footer Stats
@@ -297,6 +307,6 @@ final class NoteStoreTests: XCTestCase {
             baselineElapsed,
             "Expected post-fix update (\(postFixElapsed)s) to be faster than baseline (\(baselineElapsed)s)"
         )
-        store.flush()
+        store.flushSynchronously()
     }
 }
