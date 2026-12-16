@@ -1,13 +1,16 @@
+import AppKit
 import SwiftUI
 
 struct ContentView: View {
-    static let size = CGSize(width: 400, height: 480)
-
     @EnvironmentObject private var store: NoteStore
     @EnvironmentObject private var ui: UIState
     @AppStorage(Settings.fontSizeKey) private var fontSize = Settings.defaultFontSize
     @AppStorage(Settings.monospacedKey) private var monospaced = false
     @State private var launchAtLogin = LoginItem.isEnabled
+    @ScaledMetric(relativeTo: .callout) private var headerMinHeight: CGFloat = 40
+    @ScaledMetric(relativeTo: .callout) private var iconButtonSize: CGFloat = 26
+    @ScaledMetric(relativeTo: .caption) private var footerMinHeight: CGFloat = 28
+    @ScaledMetric(relativeTo: .caption) private var statusDotSize: CGFloat = 5
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,7 +30,8 @@ struct ContentView: View {
             }
             footer
         }
-        .frame(width: Self.size.width, height: Self.size.height)
+        .frame(minWidth: Settings.minPopoverSize.width, minHeight: Settings.minPopoverSize.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: Header
@@ -49,6 +53,7 @@ struct ContentView: View {
                     }
                     .padding(.horizontal, 6)
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 .onChange(of: store.selectedID) { id in
                     withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id) }
                 }
@@ -67,7 +72,8 @@ struct ContentView: View {
         }
         .padding(.leading, 2)
         .padding(.trailing, 8)
-        .frame(height: 40)
+        .padding(.vertical, 4)
+        .frame(minHeight: headerMinHeight)
     }
 
     private var optionsMenu: some View {
@@ -90,35 +96,41 @@ struct ContentView: View {
             Button("Quit MenuNotes") { NSApp.terminate(nil) }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 13, weight: .medium))
+                .font(.callout.weight(.medium))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .frame(width: 26, height: 26)
+        .frame(minWidth: iconButtonSize, minHeight: iconButtonSize)
         .help("More")
     }
 
     // MARK: Footer
 
     private var footer: some View {
-        HStack {
+        HStack(spacing: 8) {
             Text(stats)
                 .monospacedDigit()
-            Spacer()
+            Spacer(minLength: 8)
             HStack(spacing: 5) {
                 Circle()
                     .fill(store.isSaving ? Color.orange : Color.green)
-                    .frame(width: 5, height: 5)
+                    .frame(width: statusDotSize, height: statusDotSize)
                     .opacity(0.8)
                 Text(store.isSaving ? "Saving" : "Saved")
             }
+            .fixedSize()
             .animation(.easeInOut(duration: 0.2), value: store.isSaving)
+            ResizeHandle(currentSize: { ui.popoverSize }) { newSize in
+                ui.onResize?(newSize)
+            }
         }
-        .font(.system(size: 11))
+        .font(.caption)
         .foregroundStyle(.tertiary)
-        .padding(.horizontal, 14)
-        .frame(height: 28)
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 4)
+        .frame(minHeight: footerMinHeight)
     }
 
     private var stats: String {
@@ -136,17 +148,20 @@ private struct TabPill: View {
     let select: () -> Void
     let delete: () -> Void
     @State private var hovering = false
+    @ScaledMetric(relativeTo: .callout) private var maxTabWidth: CGFloat = 120
+    @ScaledMetric(relativeTo: .callout) private var horizontalPadding: CGFloat = 10
+    @ScaledMetric(relativeTo: .callout) private var verticalPadding: CGFloat = 5
 
     var body: some View {
         Button(action: select) {
             Text(title)
-                .font(.system(size: 12, weight: isSelected ? .medium : .regular))
+                .font(.callout.weight(isSelected ? .medium : .regular))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: 120)
+                .frame(maxWidth: maxTabWidth)
                 .foregroundStyle(isSelected ? .primary : .secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
+                .padding(.horizontal, horizontalPadding)
+                .padding(.vertical, verticalPadding)
                 .background(
                     Capsule().fill(Color.primary.opacity(isSelected ? 0.09 : (hovering ? 0.05 : 0)))
                 )
@@ -166,13 +181,14 @@ private struct IconButton: View {
     var active = false
     let action: () -> Void
     @State private var hovering = false
+    @ScaledMetric(relativeTo: .callout) private var buttonSize: CGFloat = 26
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
+                .font(.callout.weight(.medium))
                 .foregroundStyle(active ? Color.accentColor : (hovering ? Color.primary : Color.secondary))
-                .frame(width: 26, height: 26)
+                .frame(minWidth: buttonSize, minHeight: buttonSize)
                 .background(
                     RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hovering ? 0.06 : 0))
                 )
@@ -181,5 +197,53 @@ private struct IconButton: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(help)
+    }
+}
+
+private struct ResizeHandle: View {
+    let currentSize: () -> NSSize
+    let onResize: (NSSize) -> Void
+
+    @State private var hovering = false
+    @State private var dragStartSize: NSSize?
+    @State private var dragStartMouse: NSPoint?
+    @ScaledMetric(relativeTo: .caption) private var handleSize: CGFloat = 16
+
+    var body: some View {
+        Path { path in
+            let s = handleSize
+            path.move(to: CGPoint(x: s * 0.35, y: s * 0.85))
+            path.addLine(to: CGPoint(x: s * 0.85, y: s * 0.35))
+            path.move(to: CGPoint(x: s * 0.62, y: s * 0.85))
+            path.addLine(to: CGPoint(x: s * 0.85, y: s * 0.62))
+        }
+        .stroke(style: StrokeStyle(lineWidth: 1.25, lineCap: .round))
+        .foregroundStyle(.secondary)
+        .opacity(hovering || dragStartSize != nil ? 0.9 : 0.45)
+        .frame(width: handleSize, height: handleSize)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .gesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { _ in
+                    let mouse = NSEvent.mouseLocation
+                    if dragStartSize == nil {
+                        dragStartSize = currentSize()
+                        dragStartMouse = mouse
+                    }
+                    guard let startSize = dragStartSize, let startMouse = dragStartMouse else { return }
+                    let dx = mouse.x - startMouse.x
+                    let dy = startMouse.y - mouse.y
+                    onResize(NSSize(width: startSize.width + dx, height: startSize.height + dy))
+                }
+                .onEnded { _ in
+                    dragStartSize = nil
+                    dragStartMouse = nil
+                }
+        )
+        .help("Drag to resize")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Resize popover")
+        .accessibilityHint("Drag to resize the popover")
     }
 }

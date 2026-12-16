@@ -18,7 +18,9 @@ enum MenuNotesApp {
 @MainActor
 final class UIState: ObservableObject {
     @Published var pinned = false { didSet { onPinChange?(pinned) } }
+    var popoverSize: NSSize = Settings.defaultPopoverSize
     var onPinChange: ((Bool) -> Void)?
+    var onResize: ((NSSize) -> Void)?
     var close: () -> Void = {}
 }
 
@@ -42,10 +44,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
+        let initialSize = Settings.savedPopoverSize(within: activeVisibleFrame)
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
-        popover.contentSize = NSSize(width: ContentView.size.width, height: ContentView.size.height)
+        popover.contentSize = initialSize
+        ui.popoverSize = initialSize
         popover.contentViewController = NSHostingController(
             rootView: ContentView().environmentObject(store).environmentObject(ui)
         )
@@ -53,6 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ui.close = { [weak self] in self?.closePopover() }
         ui.onPinChange = { [weak self] pinned in
             self?.popover.behavior = pinned ? .applicationDefined : .transient
+        }
+        ui.onResize = { [weak self] size in
+            self?.applyPopoverSize(size, persist: true)
         }
 
         // ⌥⌘N toggles the popover from anywhere.
@@ -79,9 +86,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.isShown ? closePopover() : showPopover()
     }
 
+    private var activeVisibleFrame: NSRect? {
+        (popover.contentViewController?.view.window?.screen
+            ?? statusItem?.button?.window?.screen
+            ?? NSScreen.main)?.visibleFrame
+    }
+
+    private func applyPopoverSize(_ size: NSSize, persist: Bool) {
+        let clamped = persist
+            ? Settings.savePopoverSize(size, within: activeVisibleFrame)
+            : Settings.clampedPopoverSize(size, within: activeVisibleFrame)
+        popover.contentSize = clamped
+        ui.popoverSize = clamped
+    }
+
     private func showPopover() {
         guard let button = statusItem.button else { return }
         store.reloadFromDisk()
+        applyPopoverSize(Settings.savedPopoverSize(within: activeVisibleFrame), persist: false)
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
