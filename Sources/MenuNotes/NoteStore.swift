@@ -156,12 +156,17 @@ final class NoteStore: ObservableObject {
             return Note(id: url.deletingPathExtension().lastPathComponent, text: text, created: created)
         }
         let order = UserDefaults.standard.stringArray(forKey: Keys.order) ?? []
-        loaded.sort { a, b in
-            let ia = order.firstIndex(of: a.id) ?? .max
-            let ib = order.firstIndex(of: b.id) ?? .max
+        Self.sortNotes(&loaded, order: order)
+        notes = loaded
+    }
+
+    nonisolated static func sortNotes(_ notes: inout [Note], order: [String]) {
+        let orderIndex = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        notes.sort { a, b in
+            let ia = orderIndex[a.id] ?? .max
+            let ib = orderIndex[b.id] ?? .max
             return ia != ib ? ia < ib : a.created < b.created
         }
-        notes = loaded
     }
 
     private func createNote(text: String) {
