@@ -9,6 +9,17 @@ enum Markdown {
     static let quote = try! NSRegularExpression(pattern: #"^[ \t]*>"#)
     static let inlineCode = try! NSRegularExpression(pattern: #"`[^`\n]+`"#)
     static let links = try! NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    static let allowedLinkSchemes: Set<String> = ["http", "https", "mailto"]
+
+    static func isAllowedLinkURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), allowedLinkSchemes.contains(scheme) else {
+            return false
+        }
+        if scheme == "http" || scheme == "https" {
+            guard let host = url.host, !host.isEmpty else { return false }
+        }
+        return true
+    }
 }
 
 /// Cached styling objects rebuilt only when `baseFontSize` or `monospaced` changes.
@@ -328,7 +339,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
                 var detected: [(NSRange, URL)] = []
                 let sliceRange = NSRange(location: 0, length: (slice as NSString).length)
                 Markdown.links.enumerateMatches(in: slice, range: sliceRange) { result, _, _ in
-                    guard let result, let url = result.url else { return }
+                    guard let result, let url = result.url, Markdown.isAllowedLinkURL(url) else { return }
                     let absRange = NSRange(location: scanRange.location + result.range.location, length: result.range.length)
                     detected.append((absRange, url))
                 }
@@ -355,7 +366,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
         if !matches.isEmpty {
             let length = storage.length
             storage.beginEditing()
-            for (range, url) in matches where range.location >= 0 && NSMaxRange(range) <= length {
+            for (range, url) in matches where range.location >= 0 && NSMaxRange(range) <= length && Markdown.isAllowedLinkURL(url) {
                 storage.addAttribute(.link, value: url, range: range)
             }
             storage.endEditing()
