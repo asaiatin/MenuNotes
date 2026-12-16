@@ -45,7 +45,7 @@ final class NoteStoreSymlinkSecurityTests: XCTestCase {
 
         let store = NoteStore(folder: notesFolder, saveDelay: 0.1)
 
-        XCTAssertEqual(store.notes.map(\.id), ["regular-note"])
+        XCTAssertEqual(store.tabs.map(\.id), ["regular-note"])
         XCTAssertEqual(store.text(for: "regular-note"), "safe content")
         XCTAssertNil(NoteStore.readRegularUTF8File(at: symlinkURL))
     }
@@ -60,7 +60,7 @@ final class NoteStoreSymlinkSecurityTests: XCTestCase {
 
         let store = NoteStore(folder: notesFolder, saveDelay: 0.1)
 
-        XCTAssertEqual(store.notes.map(\.id), ["valid-note"])
+        XCTAssertEqual(store.tabs.map(\.id), ["valid-note"])
         XCTAssertEqual(store.text(for: "valid-note"), "still loads")
     }
 
@@ -80,7 +80,7 @@ final class NoteStoreSymlinkSecurityTests: XCTestCase {
 
         let store = NoteStore(folder: notesFolder, saveDelay: 0.1)
 
-        XCTAssertEqual(store.notes.map(\.id), ["normal-note"])
+        XCTAssertEqual(store.tabs.map(\.id), ["normal-note"])
         XCTAssertNil(NoteStore.readRegularUTF8File(at: dirWithMDExt))
         XCTAssertNil(NoteStore.readRegularUTF8File(at: fifoURL))
     }
@@ -97,7 +97,7 @@ final class NoteStoreSymlinkSecurityTests: XCTestCase {
 
         let store = NoteStore(folder: notesFolder, saveDelay: 0.1)
 
-        XCTAssertEqual(store.notes.map(\.id), ["small-note"])
+        XCTAssertEqual(store.tabs.map(\.id), ["small-note"])
         XCTAssertNil(NoteStore.readRegularUTF8File(at: oversizedURL))
 
         let smallURL = notesFolder.appendingPathComponent("small-note.md")
@@ -120,7 +120,7 @@ final class NoteStoreSymlinkSecurityTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: symlinkedFolder, withDestinationURL: realCloudDir)
 
         let store = NoteStore(folder: symlinkedFolder, saveDelay: 0.1)
-        XCTAssertEqual(store.notes.map(\.id), ["synced-note"])
+        XCTAssertEqual(store.tabs.map(\.id), ["synced-note"])
         XCTAssertEqual(store.text(for: "synced-note"), "initial cloud text")
 
         store.update("synced-note", text: "updated cloud text")
