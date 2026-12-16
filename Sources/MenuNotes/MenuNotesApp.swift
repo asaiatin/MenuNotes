@@ -46,7 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         let initialSize = Settings.savedPopoverSize(within: activeVisibleFrame)
         popover.behavior = .transient
-        popover.animates = true
+        syncPopoverAnimation()
         popover.delegate = self
         popover.contentSize = initialSize
         ui.popoverSize = initialSize
@@ -100,8 +100,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ui.popoverSize = clamped
     }
 
+    private func syncPopoverAnimation() {
+        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
     private func showPopover() {
         guard let button = statusItem.button else { return }
+        syncPopoverAnimation()
         store.reloadFromDisk()
         applyPopoverSize(Settings.savedPopoverSize(within: activeVisibleFrame), persist: false)
         NSApp.activate(ignoringOtherApps: true)
@@ -111,7 +116,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func closePopover() {
+        syncPopoverAnimation()
         popover.performClose(nil)
+    }
+
+    func popoverWillClose(_ notification: Notification) {
+        syncPopoverAnimation()
     }
 
     func popoverDidClose(_ notification: Notification) {
