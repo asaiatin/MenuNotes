@@ -11,13 +11,24 @@ struct EditorView: NSViewRepresentable {
     let onTextChange: (String) -> Void
     let onEscape: () -> Void
 
+    private func appearanceState(from environment: EnvironmentValues) -> AppearanceState {
+        AppearanceState(
+            colorScheme: environment.colorScheme,
+            contrast: environment.colorSchemeContrast,
+            reduceTransparency: environment.accessibilityReduceTransparency
+        )
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        makeScrollView(coordinator: context.coordinator)
+        makeScrollView(
+            coordinator: context.coordinator,
+            appearance: appearanceState(from: context.environment)
+        )
     }
 
-    func makeScrollView(coordinator: Coordinator) -> NSScrollView {
+    func makeScrollView(coordinator: Coordinator, appearance: AppearanceState? = nil) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
@@ -45,22 +56,34 @@ struct EditorView: NSViewRepresentable {
 
         coordinator.noteID = noteID
         coordinator.externalRevision = externalRevision
+        coordinator.appearanceState = appearance
         scroll.documentView = tv
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        updateScrollView(scroll, coordinator: context.coordinator)
+        updateScrollView(
+            scroll,
+            coordinator: context.coordinator,
+            appearance: appearanceState(from: context.environment)
+        )
     }
 
-    func updateScrollView(_ scroll: NSScrollView, coordinator: Coordinator) {
+    func updateScrollView(_ scroll: NSScrollView, coordinator: Coordinator, appearance: AppearanceState? = nil) {
         coordinator.parent = self
         guard let tv = scroll.documentView as? SmartTextView else { return }
         tv.onEscape = onEscape
 
-        if tv.baseFontSize != fontSize || tv.monospaced != monospaced {
+        let appearanceChanged = appearance != nil && coordinator.appearanceState != appearance
+        if tv.baseFontSize != fontSize
+            || tv.monospaced != monospaced
+            || appearanceChanged
+        {
             tv.baseFontSize = fontSize
             tv.monospaced = monospaced
+            if let appearance {
+                coordinator.appearanceState = appearance
+            }
             tv.applyAppearance()
         }
 
@@ -92,10 +115,17 @@ struct EditorView: NSViewRepresentable {
         }
     }
 
+    struct AppearanceState: Equatable {
+        let colorScheme: ColorScheme
+        let contrast: ColorSchemeContrast
+        let reduceTransparency: Bool
+    }
+
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: EditorView
         var noteID = ""
         var externalRevision = 0
+        var appearanceState: AppearanceState?
         var openURL: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
 
         init(_ parent: EditorView) { self.parent = parent }

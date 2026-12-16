@@ -69,7 +69,7 @@ struct StyleCache {
         ]
 
         let checkedAttributes: [NSAttributedString.Key: Any] = [
-            .foregroundColor: NSColor.tertiaryLabelColor,
+            .foregroundColor: ThemeColors.completedTaskTextNSColor,
             .strikethroughStyle: NSUnderlineStyle.single.rawValue,
         ]
 
@@ -115,6 +115,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
 
     deinit {
         linkDetectionDebounceWorkItem?.cancel()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
     // MARK: Setup
@@ -144,11 +145,31 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
         ensureStyleCache()
         textStorage?.delegate = self
         setAccessibilityHelp("Press Control-Tab or Control-Shift-Tab to move focus out of the editor to header controls.")
+        NSWorkspace.shared.notificationCenter.removeObserver(
+            self,
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(accessibilityDisplayOptionsDidChange(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil { SmartTextView.active = self }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    @objc private func accessibilityDisplayOptionsDidChange(_ notification: Notification) {
+        applyAppearance()
     }
 
     func focus() {
@@ -159,6 +180,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
         let styles = ensureStyleCache()
         typingAttributes = styles.baseAttributes
         invalidateLinkDetection()
+        defer { needsDisplay = true }
         guard let storage = textStorage, storage.length > 0 else { return }
         let fullRange = NSRange(location: 0, length: storage.length)
         storage.beginEditing()
@@ -215,7 +237,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
             if let m = Markdown.heading.firstMatch(in: line, range: all) {
                 let level = m.range(at: 1).length
                 storage.addAttribute(.font, value: styles.headingFont(forLevel: level), range: lineRange)
-                storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: abs(m.range(at: 1)))
+                storage.addAttribute(.foregroundColor, value: ThemeColors.headingMarkerNSColor, range: abs(m.range(at: 1)))
             } else if let m = Markdown.listItem.firstMatch(in: line, range: all) {
                 storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: abs(m.range(at: 2)))
                 let box = m.range(at: 4)
@@ -223,7 +245,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
                     let boxRange = abs(NSRange(location: box.location, length: 3))
                     let checked = ns.substring(with: NSRange(location: box.location + 1, length: 1)) != " "
                     storage.addAttribute(.foregroundColor,
-                                         value: checked ? NSColor.tertiaryLabelColor : NSColor.controlAccentColor,
+                                         value: checked ? ThemeColors.checkedCheckboxNSColor : NSColor.controlAccentColor,
                                          range: boxRange)
                     let contentStart = NSMaxRange(m.range)
                     if checked, contentStart < ns.length {

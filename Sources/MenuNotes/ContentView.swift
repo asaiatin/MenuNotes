@@ -122,6 +122,9 @@ struct ContentView: View {
 
 private struct FooterView: View {
     @ObservedObject var state: FooterState
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var announcementWork: DispatchWorkItem?
     @State private var isFooterVisible = false
@@ -135,7 +138,7 @@ private struct FooterView: View {
                 Circle()
                     .fill(state.isSaving ? Color.orange : Color.green)
                     .frame(width: 5, height: 5)
-                    .opacity(0.8)
+                    .opacity(colorSchemeContrast == .increased ? 1.0 : 0.8)
                     .accessibilityHidden(true)
                 Text(state.isSaving ? "Saving" : "Saved")
             }
@@ -143,7 +146,12 @@ private struct FooterView: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: state.isSaving)
         }
         .font(.system(size: 11))
-        .foregroundStyle(.tertiary)
+        .foregroundStyle(ThemeColors.color(
+            for: .footerMetadata,
+            colorScheme: colorScheme,
+            contrast: colorSchemeContrast,
+            reduceTransparency: reduceTransparency
+        ))
         .padding(.horizontal, 14)
         .frame(height: 28)
         .onAppear { isFooterVisible = true }

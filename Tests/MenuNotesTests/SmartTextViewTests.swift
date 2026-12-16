@@ -111,13 +111,13 @@ final class SmartTextViewTests: XCTestCase {
         let headingFont = storage.attribute(.font, at: headingRange.location + 2, effectiveRange: nil) as? NSFont
         let hashColor = storage.attribute(.foregroundColor, at: headingRange.location, effectiveRange: nil) as? NSColor
         XCTAssertTrue(headingFont === cache.headingFont(forLevel: 1))
-        XCTAssertEqual(hashColor, NSColor.tertiaryLabelColor)
+        XCTAssertEqual(hashColor, ThemeColors.headingMarkerNSColor)
 
         let doneRange = ns.range(of: "Done item")
         let strike = storage.attribute(.strikethroughStyle, at: doneRange.location, effectiveRange: nil) as? Int
         let doneColor = storage.attribute(.foregroundColor, at: doneRange.location, effectiveRange: nil) as? NSColor
         XCTAssertEqual(strike, NSUnderlineStyle.single.rawValue)
-        XCTAssertEqual(doneColor, NSColor.tertiaryLabelColor)
+        XCTAssertEqual(doneColor, ThemeColors.completedTaskTextNSColor)
 
         let openBoxRange = ns.range(of: "[ ]")
         let openBoxColor = storage.attribute(.foregroundColor, at: openBoxRange.location, effectiveRange: nil) as? NSColor
