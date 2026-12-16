@@ -280,7 +280,7 @@ final class NoteStore: ObservableObject {
             do {
                 try text.write(to: destination, atomically: true, encoding: .utf8)
             } catch {
-                NSLog("MenuNotes: failed to save \(id): \(error)")
+                NSLog("MenuNotes: failed to save %@: %@", id, String(describing: error))
             }
         }
     }
@@ -441,7 +441,7 @@ enum LoginItem {
                 try SMAppService.mainApp.unregister()
             }
         } catch {
-            NSLog("MenuNotes: launch at login failed: \(error)")
+            NSLog("MenuNotes: launch at login failed: %@", String(describing: error))
         }
     }
 }
