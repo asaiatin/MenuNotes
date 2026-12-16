@@ -1,7 +1,7 @@
 import AppKit
 import ServiceManagement
 
-struct Note: Identifiable, Equatable {
+struct Note: Identifiable, Equatable, Sendable {
     let id: String
     var text: String
     var created: Date
@@ -29,13 +29,29 @@ struct Note: Identifiable, Equatable {
 /// ~/Library/Application Support/MenuNotes/Notes and saves them as you type.
 @MainActor
 final class NoteStore: ObservableObject {
+    private struct FileSignature: Equatable, Sendable {
+        let modified: Date
+        let size: Int
+        let created: Date?
+    }
+
+    private struct ReloadResult: Sendable {
+        let notes: [Note]
+        let signatures: [String: FileSignature]
+    }
+
     @Published private(set) var notes: [Note] = []
     @Published private(set) var selectedID: String = ""
     @Published private(set) var isSaving = false
 
     let folder: URL
     private var pendingSaves: [String: DispatchWorkItem] = [:]
+    private var fileSignatures: [String: FileSignature] = [:]
+    private var reloadGeneration: UInt64 = 0
+    private(set) var reloadTask: Task<Void, Never>?
     private let fm = FileManager.default
+    private let defaults: UserDefaults
+    private let fileReader: @Sendable (URL) -> String?
     private let saveDelay: TimeInterval = 0.4
 
     private enum Keys {
@@ -44,18 +60,28 @@ final class NoteStore: ObservableObject {
         static let launched = "hasLaunchedBefore"
     }
 
-    init() {
-        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        folder = support.appendingPathComponent("MenuNotes/Notes", isDirectory: true)
-        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    init(
+        folder: URL? = nil,
+        defaults: UserDefaults = .standard,
+        fileReader: @escaping @Sendable (URL) -> String? = { try? String(contentsOf: $0, encoding: .utf8) }
+    ) {
+        self.defaults = defaults
+        self.fileReader = fileReader
+        if let folder {
+            self.folder = folder
+        } else {
+            let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            self.folder = support.appendingPathComponent("MenuNotes/Notes", isDirectory: true)
+        }
+        try? fm.createDirectory(at: self.folder, withIntermediateDirectories: true)
 
         load()
         if notes.isEmpty {
-            let first = !UserDefaults.standard.bool(forKey: Keys.launched)
+            let first = !defaults.bool(forKey: Keys.launched)
             createNote(text: first ? Note.welcome : "")
-            UserDefaults.standard.set(true, forKey: Keys.launched)
+            defaults.set(true, forKey: Keys.launched)
         }
-        let saved = UserDefaults.standard.string(forKey: Keys.selected) ?? ""
+        let saved = defaults.string(forKey: Keys.selected) ?? ""
         selectedID = notes.contains { $0.id == saved } ? saved : notes[0].id
     }
 
@@ -69,6 +95,7 @@ final class NoteStore: ObservableObject {
 
     func update(_ id: String, text: String) {
         guard let i = notes.firstIndex(where: { $0.id == id }), notes[i].text != text else { return }
+        invalidateReloads()
         notes[i].text = text
         scheduleSave(id)
     }
@@ -83,7 +110,7 @@ final class NoteStore: ObservableObject {
         guard id != selectedID, notes.contains(where: { $0.id == id }) else { return }
         let previous = selectedID
         selectedID = id
-        UserDefaults.standard.set(id, forKey: Keys.selected)
+        defaults.set(id, forKey: Keys.selected)
         discardIfBlank(previous)
     }
 
@@ -100,15 +127,17 @@ final class NoteStore: ObservableObject {
     /// Moves the note's file to the Trash so it can be recovered.
     func delete(_ id: String) {
         guard let i = notes.firstIndex(where: { $0.id == id }) else { return }
+        invalidateReloads()
         cancelSave(id)
         try? fm.trashItem(at: url(for: id), resultingItemURL: nil)
+        fileSignatures.removeValue(forKey: id)
         notes.remove(at: i)
         saveOrder()
         if notes.isEmpty {
             createNote(text: "")
         } else if selectedID == id {
             selectedID = notes[min(i, notes.count - 1)].id
-            UserDefaults.standard.set(selectedID, forKey: Keys.selected)
+            defaults.set(selectedID, forKey: Keys.selected)
         }
     }
 
@@ -137,48 +166,161 @@ final class NoteStore: ObservableObject {
         isSaving = false
     }
 
-    /// Picks up files that were added or edited outside the app.
+    /// Picks up files that were added or edited outside the app without blocking the main thread.
     func reloadFromDisk() {
         guard pendingSaves.isEmpty else { return }
-        let before = notes
-        load()
-        if notes.isEmpty { notes = before; return }
-        if !notes.contains(where: { $0.id == selectedID }) { selectedID = notes[0].id }
+
+        invalidateReloads()
+        let generation = reloadGeneration
+        let folder = self.folder
+        let cachedNotes = Dictionary(notes.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let cachedSignatures = fileSignatures
+        let order = defaults.stringArray(forKey: Keys.order) ?? []
+        let fileReader = self.fileReader
+
+        reloadTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let result = Self.scanDisk(
+                folder: folder,
+                cachedNotes: cachedNotes,
+                cachedSignatures: cachedSignatures,
+                order: order,
+                fileReader: fileReader
+            )
+            guard !Task.isCancelled else { return }
+            await self?.applyReload(result, generation: generation)
+        }
+    }
+
+    private func applyReload(_ result: ReloadResult, generation: UInt64) {
+        guard generation == reloadGeneration, pendingSaves.isEmpty else { return }
+        reloadTask = nil
+
+        guard !result.notes.isEmpty else { return }
+
+        fileSignatures = result.signatures
+        if notes != result.notes {
+            notes = result.notes
+        }
+        if !notes.contains(where: { $0.id == selectedID }) {
+            selectedID = notes[0].id
+        }
+    }
+
+    private func invalidateReloads() {
+        reloadGeneration &+= 1
+        reloadTask?.cancel()
+        reloadTask = nil
     }
 
     private func load() {
-        let urls = (try? fm.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: [.creationDateKey], options: [.skipsHiddenFiles]
-        )) ?? []
-        var loaded: [Note] = urls.filter { $0.pathExtension.lowercased() == "md" }.compactMap { url in
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
-            let created = (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
-            return Note(id: url.deletingPathExtension().lastPathComponent, text: text, created: created)
+        let order = defaults.stringArray(forKey: Keys.order) ?? []
+        let result = Self.scanDisk(
+            folder: folder,
+            cachedNotes: [:],
+            cachedSignatures: [:],
+            order: order,
+            fileReader: fileReader
+        )
+        fileSignatures = result.signatures
+        if notes != result.notes {
+            notes = result.notes
         }
-        let order = UserDefaults.standard.stringArray(forKey: Keys.order) ?? []
+    }
+
+    private nonisolated static func fileSignature(for url: URL) -> FileSignature? {
+        let keys: Set<URLResourceKey> = [
+            .creationDateKey,
+            .contentModificationDateKey,
+            .fileSizeKey
+        ]
+        guard let values = try? url.resourceValues(forKeys: keys),
+              let modified = values.contentModificationDate,
+              let size = values.fileSize else {
+            return nil
+        }
+        return FileSignature(modified: modified, size: size, created: values.creationDate)
+    }
+
+    private nonisolated static func scanDisk(
+        folder: URL,
+        cachedNotes: [String: Note],
+        cachedSignatures: [String: FileSignature],
+        order: [String],
+        fileReader: @Sendable (URL) -> String?
+    ) -> ReloadResult {
+        let fm = FileManager()
+        let directoryKeys: [URLResourceKey] = [
+            .creationDateKey,
+            .contentModificationDateKey,
+            .fileSizeKey
+        ]
+        let urls = (try? fm.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: directoryKeys,
+            options: [.skipsHiddenFiles]
+        )) ?? []
+
+        var loaded: [Note] = []
+        var signatures: [String: FileSignature] = [:]
+
+        for url in urls where url.pathExtension.lowercased() == "md" {
+            if Task.isCancelled { return ReloadResult(notes: [], signatures: [:]) }
+
+            let id = url.deletingPathExtension().lastPathComponent
+            let signature = fileSignature(for: url)
+
+            if let signature,
+               let cachedSig = cachedSignatures[id],
+               cachedSig == signature,
+               let cachedNote = cachedNotes[id] {
+                loaded.append(cachedNote)
+                signatures[id] = signature
+                continue
+            }
+
+            guard let text = fileReader(url) else { continue }
+            let created = signature?.created
+                ?? (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate)
+                ?? .distantPast
+            loaded.append(Note(id: id, text: text, created: created))
+            if let signature {
+                signatures[id] = signature
+            }
+        }
+
+        var orderIndex: [String: Int] = [:]
+        orderIndex.reserveCapacity(order.count)
+        for (index, id) in order.enumerated() where orderIndex[id] == nil {
+            orderIndex[id] = index
+        }
+
         loaded.sort { a, b in
-            let ia = order.firstIndex(of: a.id) ?? .max
-            let ib = order.firstIndex(of: b.id) ?? .max
+            let ia = orderIndex[a.id] ?? .max
+            let ib = orderIndex[b.id] ?? .max
             return ia != ib ? ia < ib : a.created < b.created
         }
-        notes = loaded
+
+        return ReloadResult(notes: loaded, signatures: signatures)
     }
 
     private func createNote(text: String) {
+        invalidateReloads()
         let note = Note(id: Self.makeID(), text: text, created: Date())
         notes.append(note)
         write(note.id)
         saveOrder()
         let previous = selectedID
         selectedID = note.id
-        UserDefaults.standard.set(note.id, forKey: Keys.selected)
+        defaults.set(note.id, forKey: Keys.selected)
         discardIfBlank(previous)
     }
 
     private func discardIfBlank(_ id: String) {
         guard notes.count > 1, let i = notes.firstIndex(where: { $0.id == id }), notes[i].isBlank else { return }
+        invalidateReloads()
         cancelSave(id)
         try? fm.removeItem(at: url(for: id))
+        fileSignatures.removeValue(forKey: id)
         notes.remove(at: i)
         saveOrder()
     }
@@ -204,15 +346,21 @@ final class NoteStore: ObservableObject {
 
     private func write(_ id: String) {
         guard let note = notes.first(where: { $0.id == id }) else { return }
+        let fileURL = url(for: id)
         do {
-            try note.text.write(to: url(for: id), atomically: true, encoding: .utf8)
+            try note.text.write(to: fileURL, atomically: true, encoding: .utf8)
+            if let signature = Self.fileSignature(for: fileURL) {
+                fileSignatures[id] = signature
+            } else {
+                fileSignatures.removeValue(forKey: id)
+            }
         } catch {
             NSLog("MenuNotes: failed to save \(id): \(error)")
         }
     }
 
     private func saveOrder() {
-        UserDefaults.standard.set(notes.map(\.id), forKey: Keys.order)
+        defaults.set(notes.map(\.id), forKey: Keys.order)
     }
 
     private func url(for id: String) -> URL {

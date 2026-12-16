@@ -81,11 +81,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func showPopover() {
         guard let button = statusItem.button else { return }
-        store.reloadFromDisk()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
         DispatchQueue.main.async { SmartTextView.active?.focus() }
+        store.reloadFromDisk()
     }
 
     private func closePopover() {
