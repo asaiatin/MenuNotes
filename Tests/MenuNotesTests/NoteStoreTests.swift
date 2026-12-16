@@ -192,6 +192,7 @@ final class NoteStoreTests: XCTestCase {
 
         // No disk change: reloadFromDisk should not bump externalRevision.
         store.reloadFromDisk()
+        await store.reloadTask?.value
         XCTAssertEqual(store.externalRevision, 0)
 
         // External edit on disk.
@@ -200,6 +201,7 @@ final class NoteStoreTests: XCTestCase {
         try externalText.write(to: fileURL, atomically: true, encoding: .utf8)
 
         store.reloadFromDisk()
+        await store.reloadTask?.value
         XCTAssertEqual(store.externalRevision, 1)
         XCTAssertEqual(store.text(for: id), externalText)
         XCTAssertEqual(store.tabs[0].title, "External Edit")

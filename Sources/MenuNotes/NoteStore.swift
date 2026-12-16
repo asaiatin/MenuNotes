@@ -4,7 +4,7 @@ import Darwin
 import ServiceManagement
 
 /// Lightweight tab metadata published to SwiftUI.
-struct NoteTab: Identifiable, Equatable {
+struct NoteTab: Identifiable, Equatable, Sendable {
     let id: String
     var title: String
     var created: Date
@@ -117,6 +117,18 @@ final class FooterState: ObservableObject {
 /// and saves them as you type.
 @MainActor
 final class NoteStore: ObservableObject {
+    private struct FileSignature: Equatable, Sendable {
+        let modified: Date
+        let size: Int
+        let created: Date?
+    }
+
+    private struct ReloadResult: Sendable {
+        let tabs: [NoteTab]
+        let bodies: [String: String]
+        let signatures: [String: FileSignature]
+    }
+
     @Published private(set) var tabs: [NoteTab] = []
     @Published private(set) var selectedID: String = ""
     @Published private(set) var externalRevision: Int = 0
@@ -127,8 +139,12 @@ final class NoteStore: ObservableObject {
     private var bodies: [String: String] = [:]
     private var indexByID: [String: Int] = [:]
     private var pendingSaves: [String: DispatchWorkItem] = [:]
+    private var fileSignatures: [String: FileSignature] = [:]
+    private var reloadGeneration: UInt64 = 0
+    private(set) var reloadTask: Task<Void, Never>?
     private let fm = FileManager.default
     private let defaults: UserDefaults
+    private let fileReader: @Sendable (URL) -> String?
     private let saveDelay: TimeInterval
     private let ioQueue = DispatchQueue(label: "io.github.menunotes.notestore.io", qos: .utility)
     private var inFlightOperations = 0
@@ -144,11 +160,13 @@ final class NoteStore: ObservableObject {
         folder: URL? = nil,
         defaults: UserDefaults = .standard,
         saveDelay: TimeInterval = 0.4,
-        statsDelay: TimeInterval = 0.12
+        statsDelay: TimeInterval = 0.12,
+        fileReader: @escaping @Sendable (URL) -> String? = { NoteStore.readRegularUTF8File(at: $0, maxSize: NoteStore.maxNoteFileSize) }
     ) {
         self.defaults = defaults
         self.saveDelay = saveDelay
         self.footer = FooterState(statsDelay: statsDelay)
+        self.fileReader = fileReader
 
         if let folder {
             self.folder = folder
@@ -184,6 +202,7 @@ final class NoteStore: ObservableObject {
 
     func update(_ id: String, text: String) {
         guard let i = indexByID[id] else { return }
+        invalidateReloads()
         bodies[id] = text
         let newTitle = Note.title(from: text)
         if tabs[i].title != newTitle {
@@ -225,7 +244,9 @@ final class NoteStore: ObservableObject {
     /// Moves the note's file to the Trash so it can be recovered.
     func delete(_ id: String) {
         guard let i = indexByID[id] else { return }
+        invalidateReloads()
         cancelSave(id)
+        fileSignatures.removeValue(forKey: id)
         if Self.isValidNoteID(id) {
             let folderURL = folder
             enqueueDiskOperation {
@@ -290,19 +311,47 @@ final class NoteStore: ObservableObject {
         ioQueue.sync {}
     }
 
-    /// Picks up files that were added or edited outside the app.
+    /// Picks up files that were added or edited outside the app without blocking the main thread.
     func reloadFromDisk() {
         guard pendingSaves.isEmpty, inFlightOperations == 0 else { return }
-        let (loadedTabs, loadedBodies) = readNotesFromDisk()
-        guard !loadedTabs.isEmpty else { return }
+        invalidateReloads()
+        let generation = reloadGeneration
+        let folder = self.folder
+        let cachedTabs = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let cachedBodies = bodies
+        let cachedSignatures = fileSignatures
+        let order = defaults.stringArray(forKey: Keys.order) ?? []
+        let fileReader = self.fileReader
 
-        let tabsChanged = loadedTabs != tabs
-        let bodiesChanged = loadedBodies != bodies
+        reloadTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let result = Self.scanDisk(
+                folder: folder,
+                cachedTabs: cachedTabs,
+                cachedBodies: cachedBodies,
+                cachedSignatures: cachedSignatures,
+                order: order,
+                fileReader: fileReader
+            )
+            guard !Task.isCancelled else { return }
+            await self?.applyReload(result, generation: generation)
+        }
+    }
+
+    private func applyReload(_ result: ReloadResult, generation: UInt64) {
+        guard generation == reloadGeneration, pendingSaves.isEmpty, inFlightOperations == 0 else { return }
+        reloadTask = nil
+
+        guard !result.tabs.isEmpty else { return }
+
+        fileSignatures = result.signatures
+
+        let tabsChanged = result.tabs != tabs
+        let bodiesChanged = result.bodies != bodies
         guard tabsChanged || bodiesChanged else { return }
 
-        bodies = loadedBodies
+        bodies = result.bodies
         if tabsChanged {
-            tabs = loadedTabs
+            tabs = result.tabs
             rebuildIndex()
         }
         if indexByID[selectedID] == nil {
@@ -312,20 +361,62 @@ final class NoteStore: ObservableObject {
         footer.updateStatsImmediately(for: text(for: selectedID))
     }
 
+    private func invalidateReloads() {
+        reloadGeneration &+= 1
+        reloadTask?.cancel()
+        reloadTask = nil
+    }
+
     private func load() {
-        let (loadedTabs, loadedBodies) = readNotesFromDisk()
-        tabs = loadedTabs
-        bodies = loadedBodies
+        let order = defaults.stringArray(forKey: Keys.order) ?? []
+        let result = Self.scanDisk(
+            folder: folder,
+            cachedTabs: [:],
+            cachedBodies: [:],
+            cachedSignatures: [:],
+            order: order,
+            fileReader: fileReader
+        )
+        fileSignatures = result.signatures
+        tabs = result.tabs
+        bodies = result.bodies
         rebuildIndex()
     }
 
-    private func readNotesFromDisk() -> ([NoteTab], [String: String]) {
-        let canonicalFolder = Self.canonicalFolderURL(for: folder)
+    private nonisolated static func fileSignature(for url: URL) -> FileSignature? {
+        let keys: Set<URLResourceKey> = [
+            .isRegularFileKey,
+            .isSymbolicLinkKey,
+            .creationDateKey,
+            .contentModificationDateKey,
+            .fileSizeKey
+        ]
+        guard let values = try? url.resourceValues(forKeys: keys),
+              values.isSymbolicLink != true,
+              values.isRegularFile == true,
+              let modified = values.contentModificationDate,
+              let size = values.fileSize else {
+            return nil
+        }
+        return FileSignature(modified: modified, size: size, created: values.creationDate)
+    }
+
+    private nonisolated static func scanDisk(
+        folder: URL,
+        cachedTabs: [String: NoteTab],
+        cachedBodies: [String: String],
+        cachedSignatures: [String: FileSignature],
+        order: [String],
+        fileReader: @Sendable (URL) -> String?
+    ) -> ReloadResult {
+        let fm = FileManager()
+        let canonicalFolder = canonicalFolderURL(for: folder)
         let resourceKeys: Set<URLResourceKey> = [
             .isRegularFileKey,
             .isSymbolicLinkKey,
-            .fileSizeKey,
-            .creationDateKey
+            .creationDateKey,
+            .contentModificationDateKey,
+            .fileSizeKey
         ]
         let urls = (try? fm.contentsOfDirectory(
             at: canonicalFolder,
@@ -335,28 +426,50 @@ final class NoteStore: ObservableObject {
 
         var loadedTabs: [NoteTab] = []
         var loadedBodies: [String: String] = [:]
+        var signatures: [String: FileSignature] = [:]
 
         for url in urls where url.pathExtension.lowercased() == "md" {
+            if Task.isCancelled { return ReloadResult(tabs: [], bodies: [:], signatures: [:]) }
+
             let id = url.deletingPathExtension().lastPathComponent
-            guard Self.isValidNoteID(id) else { continue }
+            guard isValidNoteID(id) else { continue }
             guard let values = try? url.resourceValues(forKeys: resourceKeys),
                   values.isSymbolicLink != true,
                   values.isRegularFile == true else {
                 continue
             }
-            if let fileSize = values.fileSize, fileSize > Self.maxNoteFileSize {
+            if let fileSize = values.fileSize, fileSize > maxNoteFileSize {
                 continue
             }
-            guard let text = Self.readRegularUTF8File(at: url, maxSize: Self.maxNoteFileSize) else {
+
+            let signature: FileSignature?
+            if let modified = values.contentModificationDate, let size = values.fileSize {
+                signature = FileSignature(modified: modified, size: size, created: values.creationDate)
+            } else {
+                signature = nil
+            }
+
+            if let signature,
+               let cachedSig = cachedSignatures[id],
+               cachedSig == signature,
+               let cachedTab = cachedTabs[id],
+               let cachedBody = cachedBodies[id] {
+                loadedTabs.append(cachedTab)
+                loadedBodies[id] = cachedBody
+                signatures[id] = signature
                 continue
             }
+
+            guard let text = fileReader(url) else { continue }
             let created = values.creationDate ?? .distantPast
             loadedTabs.append(NoteTab(id: id, title: Note.title(from: text), created: created))
             loadedBodies[id] = text
+            if let signature {
+                signatures[id] = signature
+            }
         }
-        let order = defaults.stringArray(forKey: Keys.order) ?? []
         Self.sortNotes(&loadedTabs, order: order)
-        return (loadedTabs, loadedBodies)
+        return ReloadResult(tabs: loadedTabs, bodies: loadedBodies, signatures: signatures)
     }
 
     nonisolated static func sortNotes(_ notes: inout [NoteTab], order: [String]) {
@@ -377,6 +490,7 @@ final class NoteStore: ObservableObject {
     }
 
     private func createNote(text: String) {
+        invalidateReloads()
         let id = Self.makeID()
         let tab = NoteTab(id: id, title: Note.title(from: text), created: Date())
         bodies[id] = text
@@ -395,7 +509,9 @@ final class NoteStore: ObservableObject {
         guard tabs.count > 1,
               let i = indexByID[id],
               Note.isBlank(bodies[id] ?? "") else { return }
+        invalidateReloads()
         cancelSave(id)
+        fileSignatures.removeValue(forKey: id)
         if Self.isValidNoteID(id) {
             let folderURL = folder
             enqueueDiskOperation {
@@ -436,30 +552,56 @@ final class NoteStore: ObservableObject {
     private func write(_ id: String) {
         guard let text = bodies[id], Self.isValidNoteID(id) else { return }
         let folderURL = folder
-        enqueueDiskOperation(isWrite: true) {
-            guard let destination = Self.validatedNoteURL(for: id, in: folderURL) else {
-                NSLog("MenuNotes: refusing to save %@: unsafe target path", id)
-                return
+        enqueueDiskOperation(
+            isWrite: true,
+            operation: { () -> FileSignature? in
+                guard let destination = Self.validatedNoteURL(for: id, in: folderURL) else {
+                    NSLog("MenuNotes: refusing to save %@: unsafe target path", id)
+                    return nil
+                }
+                do {
+                    try text.write(to: destination, atomically: true, encoding: .utf8)
+                    return Self.fileSignature(for: destination)
+                } catch {
+                    NSLog("MenuNotes: failed to save %@: %@", id, String(describing: error))
+                    return nil
+                }
+            },
+            completion: { [weak self] signature in
+                guard let self else { return }
+                if let signature, self.bodies[id] == text {
+                    self.fileSignatures[id] = signature
+                } else if self.bodies[id] == nil || signature == nil {
+                    self.fileSignatures.removeValue(forKey: id)
+                }
             }
-            do {
-                try text.write(to: destination, atomically: true, encoding: .utf8)
-            } catch {
-                NSLog("MenuNotes: failed to save %@: %@", id, String(describing: error))
-            }
-        }
+        )
     }
 
-    private func enqueueDiskOperation(isWrite: Bool = false, _ operation: @escaping @Sendable () -> Void) {
+    private func enqueueDiskOperation(
+        isWrite: Bool = false,
+        _ operation: @escaping @Sendable () -> Void
+    ) {
+        enqueueDiskOperation(isWrite: isWrite, operation: operation, completion: { (_: Void) in })
+    }
+
+    private func enqueueDiskOperation<T: Sendable>(
+        isWrite: Bool = false,
+        operation: @escaping @Sendable () -> T,
+        completion: @escaping @MainActor (T) -> Void
+    ) {
+        invalidateReloads()
         inFlightOperations += 1
         if isWrite {
             inFlightWrites += 1
             updateIsSaving()
         }
         ioQueue.async { [weak self] in
-            operation()
+            let result = operation()
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    completion(result)
                     self.inFlightOperations = max(0, self.inFlightOperations - 1)
                     if isWrite {
                         self.inFlightWrites = max(0, self.inFlightWrites - 1)

@@ -132,6 +132,9 @@ private struct FooterView: View {
     let currentSize: () -> NSSize
     let onResize: (NSSize) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var announcementWork: DispatchWorkItem?
     @State private var isFooterVisible = false
@@ -147,7 +150,7 @@ private struct FooterView: View {
                 Circle()
                     .fill(state.isSaving ? Color.orange : Color.green)
                     .frame(width: statusDotSize, height: statusDotSize)
-                    .opacity(0.8)
+                    .opacity(colorSchemeContrast == .increased ? 1.0 : 0.8)
                     .accessibilityHidden(true)
                 Text(state.isSaving ? "Saving" : "Saved")
             }
@@ -157,7 +160,12 @@ private struct FooterView: View {
             ResizeHandle(currentSize: currentSize, onResize: onResize)
         }
         .font(.caption)
-        .foregroundStyle(.tertiary)
+        .foregroundStyle(ThemeColors.color(
+            for: .footerMetadata,
+            colorScheme: colorScheme,
+            contrast: colorSchemeContrast,
+            reduceTransparency: reduceTransparency
+        ))
         .padding(.leading, 14)
         .padding(.trailing, 6)
         .padding(.vertical, 4)

@@ -138,6 +138,7 @@ final class NoteStorePersistenceTests: XCTestCase {
         // 3. Succeeds once background writes complete and counters drain on MainActor.
         try await waitUntilNotSaving(store)
         store.reloadFromDisk()
+        await store.reloadTask?.value
         XCTAssertTrue(store.tabs.contains(where: { $0.id == "note-external" }))
         XCTAssertEqual(store.text(for: "note-external"), "added externally")
     }
