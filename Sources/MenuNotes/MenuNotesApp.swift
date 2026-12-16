@@ -62,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        store.flush()
+        store.flushSynchronously()
     }
 
     // MARK: Popover
