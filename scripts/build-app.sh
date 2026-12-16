@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 APP_NAME="MenuNotes"
 BUNDLE_ID="${BUNDLE_ID:-io.github.menunotes}"
 VERSION="${VERSION:-0.1.0}"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+ENTITLEMENTS="Resources/MenuNotes.entitlements"
 
 if [[ ! "$BUNDLE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
   echo "Error: Invalid BUNDLE_ID: must start with an alphanumeric character and contain only [A-Za-z0-9.-]" >&2
@@ -62,6 +64,7 @@ plutil -replace CFBundleVersion -string "$VERSION" "$PLIST"
 
 plutil -lint "$PLIST"
 
-# Ad-hoc sign so it runs locally. For distribution, sign with a Developer ID and notarize.
-codesign --force --deep --sign - "$APP" >/dev/null
+# Sign with Hardened Runtime and App Sandbox entitlements (ad-hoc by default).
+# For distribution, set SIGN_IDENTITY to a Developer ID Application certificate and notarize.
+codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$SIGN_IDENTITY" "$APP" >/dev/null
 echo "Built $APP"
