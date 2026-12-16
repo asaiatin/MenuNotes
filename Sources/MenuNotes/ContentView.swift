@@ -5,6 +5,9 @@ struct ContentView: View {
 
     @EnvironmentObject private var store: NoteStore
     @EnvironmentObject private var ui: UIState
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage(Settings.fontSizeKey) private var fontSize = Settings.defaultFontSize
     @AppStorage(Settings.monospacedKey) private var monospaced = false
     @State private var launchAtLogin = LoginItem.isEnabled
@@ -110,13 +113,18 @@ struct ContentView: View {
                 Circle()
                     .fill(store.isSaving ? Color.orange : Color.green)
                     .frame(width: 5, height: 5)
-                    .opacity(0.8)
+                    .opacity(colorSchemeContrast == .increased ? 1.0 : 0.8)
                 Text(store.isSaving ? "Saving" : "Saved")
             }
             .animation(.easeInOut(duration: 0.2), value: store.isSaving)
         }
         .font(.system(size: 11))
-        .foregroundStyle(.tertiary)
+        .foregroundStyle(ThemeColors.color(
+            for: .footerMetadata,
+            colorScheme: colorScheme,
+            contrast: colorSchemeContrast,
+            reduceTransparency: reduceTransparency
+        ))
         .padding(.horizontal, 14)
         .frame(height: 28)
     }

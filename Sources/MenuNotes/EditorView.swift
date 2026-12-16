@@ -9,6 +9,14 @@ struct EditorView: NSViewRepresentable {
     let monospaced: Bool
     let onEscape: () -> Void
 
+    private func appearanceState(from environment: EnvironmentValues) -> AppearanceState {
+        AppearanceState(
+            colorScheme: environment.colorScheme,
+            contrast: environment.colorSchemeContrast,
+            reduceTransparency: environment.accessibilityReduceTransparency
+        )
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -36,6 +44,7 @@ struct EditorView: NSViewRepresentable {
         tv.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
 
         context.coordinator.noteID = noteID
+        context.coordinator.appearanceState = appearanceState(from: context.environment)
         scroll.documentView = tv
         return scroll
     }
@@ -45,9 +54,14 @@ struct EditorView: NSViewRepresentable {
         guard let tv = scroll.documentView as? SmartTextView else { return }
         tv.onEscape = onEscape
 
-        if tv.baseFontSize != fontSize || tv.monospaced != monospaced {
+        let currentAppearance = appearanceState(from: context.environment)
+        if tv.baseFontSize != fontSize
+            || tv.monospaced != monospaced
+            || context.coordinator.appearanceState != currentAppearance
+        {
             tv.baseFontSize = fontSize
             tv.monospaced = monospaced
+            context.coordinator.appearanceState = currentAppearance
             tv.applyAppearance()
         }
 
@@ -69,9 +83,16 @@ struct EditorView: NSViewRepresentable {
         }
     }
 
+    struct AppearanceState: Equatable {
+        let colorScheme: ColorScheme
+        let contrast: ColorSchemeContrast
+        let reduceTransparency: Bool
+    }
+
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: EditorView
         var noteID = ""
+        var appearanceState: AppearanceState?
 
         init(_ parent: EditorView) { self.parent = parent }
 

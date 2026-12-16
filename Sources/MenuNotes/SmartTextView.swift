@@ -45,11 +45,35 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
             .cursor: NSCursor.pointingHand,
         ]
         textStorage?.delegate = self
+        NSWorkspace.shared.notificationCenter.removeObserver(
+            self,
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(accessibilityDisplayOptionsDidChange(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil
+        )
+    }
+
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil { SmartTextView.active = self }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    @objc private func accessibilityDisplayOptionsDidChange(_ notification: Notification) {
+        applyAppearance()
     }
 
     func focus() {
@@ -61,6 +85,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
         if let storage = textStorage {
             restyle(storage, range: NSRange(location: 0, length: storage.length))
         }
+        needsDisplay = true
     }
 
     // MARK: Styling
@@ -109,7 +134,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
                 let level = m.range(at: 1).length
                 let size = self.baseFontSize + CGFloat(max(0, 4 - level)) * 1.5
                 storage.addAttribute(.font, value: self.font(size: size, weight: .semibold), range: lineRange)
-                storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: abs(m.range(at: 1)))
+                storage.addAttribute(.foregroundColor, value: ThemeColors.headingMarkerNSColor, range: abs(m.range(at: 1)))
             } else if let m = Markdown.listItem.firstMatch(in: line, range: all) {
                 storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: abs(m.range(at: 2)))
                 let box = m.range(at: 4)
@@ -117,13 +142,13 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
                     let boxRange = abs(NSRange(location: box.location, length: 3))
                     let checked = ns.substring(with: NSRange(location: box.location + 1, length: 1)) != " "
                     storage.addAttribute(.foregroundColor,
-                                         value: checked ? NSColor.tertiaryLabelColor : NSColor.controlAccentColor,
+                                         value: checked ? ThemeColors.checkedCheckboxNSColor : NSColor.controlAccentColor,
                                          range: boxRange)
                     let contentStart = NSMaxRange(m.range)
                     if checked, contentStart < ns.length {
                         let content = abs(NSRange(location: contentStart, length: ns.length - contentStart))
                         storage.addAttributes([
-                            .foregroundColor: NSColor.tertiaryLabelColor,
+                            .foregroundColor: ThemeColors.completedTaskTextNSColor,
                             .strikethroughStyle: NSUnderlineStyle.single.rawValue,
                         ], range: content)
                     }
