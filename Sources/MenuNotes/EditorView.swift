@@ -55,6 +55,7 @@ struct EditorView: NSViewRepresentable {
             // Switched notes: load fresh text, reset undo, put cursor at the end.
             context.coordinator.noteID = noteID
             tv.string = text
+            tv.refreshCheckboxAccessibilityElements(resetExisting: true)
             tv.undoManager?.removeAllActions()
             let end = NSRange(location: (text as NSString).length, length: 0)
             tv.setSelectedRange(end)
@@ -64,6 +65,7 @@ struct EditorView: NSViewRepresentable {
             // Changed on disk while not being edited.
             let sel = tv.selectedRange()
             tv.string = text
+            tv.refreshCheckboxAccessibilityElements(resetExisting: true)
             tv.undoManager?.removeAllActions()
             tv.setSelectedRange(NSRange(location: min(sel.location, (text as NSString).length), length: 0))
         }

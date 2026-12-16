@@ -30,6 +30,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
     var onEscape: (() -> Void)?
     var baseFontSize: CGFloat = 14
     var monospaced = false
+    private var checkboxAccessibilityElements: [CheckboxAccessibilityElement] = []
 
     // MARK: Setup
 
@@ -106,6 +107,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
     }
 
     private func restyle(_ storage: NSTextStorage, range: NSRange) {
+        defer { refreshCheckboxAccessibilityElements() }
         guard range.length > 0, NSMaxRange(range) <= storage.length else { return }
         let text = storage.string as NSString
         storage.setAttributes(baseAttributes, range: range)
@@ -171,10 +173,12 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
         Markdown.listItem.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length))
     }
 
-    private func replace(_ range: NSRange, with replacement: String) {
-        guard shouldChangeText(in: range, replacementString: replacement) else { return }
+    @discardableResult
+    private func replace(_ range: NSRange, with replacement: String) -> Bool {
+        guard shouldChangeText(in: range, replacementString: replacement) else { return false }
         textStorage?.replaceCharacters(in: range, with: replacement)
         didChangeText()
+        return true
     }
 
     override func insertNewline(_ sender: Any?) {
@@ -274,26 +278,38 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
 
     /// Ticks/unticks a checkbox, or turns the line into a checkbox item.
     func toggleCheckbox(at location: Int) {
+        let length = (string as NSString).length
+        guard location >= 0, location <= length else { return }
+
         let sel = selectedRange()
         let lr = lineRange(at: location)
         let line = (string as NSString).substring(with: lr)
+        let changed: Bool
 
         if let m = listMatch(in: line) {
             let box = m.range(at: 4)
             if box.location != NSNotFound {
                 let mark = NSRange(location: lr.location + box.location + 1, length: 1)
                 let checked = (string as NSString).substring(with: mark) != " "
-                replace(mark, with: checked ? " " : "x")
-                setSelectedRange(sel)
+                changed = replace(mark, with: checked ? " " : "x")
+                if changed { setSelectedRange(sel) }
             } else {
                 let at = lr.location + m.range.length
-                replace(NSRange(location: at, length: 0), with: "[ ] ")
-                setSelectedRange(NSRange(location: sel.location >= at ? sel.location + 4 : sel.location, length: 0))
+                changed = replace(NSRange(location: at, length: 0), with: "[ ] ")
+                if changed {
+                    setSelectedRange(NSRange(location: sel.location >= at ? sel.location + 4 : sel.location, length: 0))
+                }
             }
         } else {
             let at = lr.location + line.prefix { $0 == " " || $0 == "\t" }.utf16.count
-            replace(NSRange(location: at, length: 0), with: "- [ ] ")
-            setSelectedRange(NSRange(location: sel.location >= at ? sel.location + 6 : sel.location, length: 0))
+            changed = replace(NSRange(location: at, length: 0), with: "- [ ] ")
+            if changed {
+                setSelectedRange(NSRange(location: sel.location >= at ? sel.location + 6 : sel.location, length: 0))
+            }
+        }
+
+        if changed {
+            notifyCheckboxChange(atLineLocation: lr.location)
         }
     }
 
@@ -349,5 +365,185 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
 
     override func cancelOperation(_ sender: Any?) {
         onEscape?()
+    }
+
+    // MARK: Accessibility
+
+    override func accessibilityChildren() -> [Any]? {
+        let existing = super.accessibilityChildren() ?? []
+        return existing + checkboxAccessibilityElements
+    }
+
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        if let window {
+            let visibleInScreen = window.convertToScreen(convert(visibleRect, to: nil))
+            if visibleInScreen.contains(point),
+               let match = checkboxAccessibilityElements.first(where: { $0.accessibilityFrame().contains(point) }) {
+                return match
+            }
+        }
+        return super.accessibilityHitTest(point)
+    }
+
+    func refreshCheckboxAccessibilityElements(resetExisting: Bool = false) {
+        let previous = checkboxAccessibilityElements
+        var reusableByRange: [NSRange: CheckboxAccessibilityElement] = [:]
+        if !resetExisting {
+            for element in previous {
+                reusableByRange[element.boxRange] = element
+            }
+        }
+
+        let text = string as NSString
+        let fullRange = NSRange(location: 0, length: text.length)
+        var updated: [CheckboxAccessibilityElement] = []
+
+        text.enumerateSubstrings(in: fullRange, options: [.byParagraphs]) { line, lineRange, _, _ in
+            guard let line else { return }
+            let ns = line as NSString
+            let all = NSRange(location: 0, length: ns.length)
+            guard let m = Markdown.listItem.firstMatch(in: line, range: all) else { return }
+            let box = m.range(at: 4)
+            guard box.location != NSNotFound else { return }
+
+            let boxRange = NSRange(location: lineRange.location + box.location, length: 3)
+            let checked = ns.substring(with: NSRange(location: box.location + 1, length: 1)) != " "
+            let contentStart = NSMaxRange(m.range)
+            let rawLabel = contentStart < ns.length ? ns.substring(from: contentStart) : ""
+            let trimmed = rawLabel.trimmingCharacters(in: .whitespaces)
+            let taskLabel = trimmed.isEmpty ? "Task" : trimmed
+
+            if let existing = reusableByRange[boxRange] {
+                existing.lineLocation = lineRange.location
+                existing.taskLabel = taskLabel
+                existing.isChecked = checked
+                updated.append(existing)
+            } else {
+                updated.append(CheckboxAccessibilityElement(
+                    parent: self,
+                    boxRange: boxRange,
+                    lineLocation: lineRange.location,
+                    taskLabel: taskLabel,
+                    isChecked: checked
+                ))
+            }
+        }
+
+        let structureChanged = previous.count != updated.count ||
+            zip(previous, updated).contains { $0 !== $1 }
+        checkboxAccessibilityElements = updated
+
+        if structureChanged {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                NSAccessibility.post(element: self, notification: .layoutChanged)
+            }
+        }
+    }
+
+    func screenRect(forCharacterRange charRange: NSRange) -> NSRect {
+        guard let layoutManager,
+              let textContainer,
+              let window,
+              charRange.location != NSNotFound,
+              charRange.location >= 0,
+              NSMaxRange(charRange) <= (string as NSString).length
+        else {
+            return .zero
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        let glyphRange = layoutManager.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+        var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+        rect.origin.x += textContainerOrigin.x
+        rect.origin.y += textContainerOrigin.y
+        let rectInWindow = convert(rect, to: nil)
+        return window.convertToScreen(rectInWindow)
+    }
+
+    private func notifyCheckboxChange(atLineLocation lineLocation: Int) {
+        guard let element = checkboxAccessibilityElements.first(where: { $0.lineLocation == lineLocation }) else {
+            return
+        }
+        NSAccessibility.post(element: element, notification: .valueChanged)
+        let state = element.isChecked ? "checked" : "unchecked"
+        postAccessibilityAnnouncement("\(element.taskLabel), \(state)")
+    }
+
+    private func postAccessibilityAnnouncement(_ message: String) {
+        NSAccessibility.post(
+            element: window ?? NSApplication.shared,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
+    }
+}
+
+/// Virtual accessibility element exposing an inline Markdown task checkbox to VoiceOver.
+private final class CheckboxAccessibilityElement: NSAccessibilityElement {
+    weak var textView: SmartTextView?
+    var boxRange: NSRange
+    var lineLocation: Int
+    var taskLabel: String
+    var isChecked: Bool
+
+    init(
+        parent: SmartTextView,
+        boxRange: NSRange,
+        lineLocation: Int,
+        taskLabel: String,
+        isChecked: Bool
+    ) {
+        self.textView = parent
+        self.boxRange = boxRange
+        self.lineLocation = lineLocation
+        self.taskLabel = taskLabel
+        self.isChecked = isChecked
+        super.init()
+        setAccessibilityParent(parent)
+        setAccessibilityRole(.checkBox)
+        setAccessibilityElement(true)
+        setAccessibilityEnabled(true)
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? {
+        .checkBox
+    }
+
+    override func accessibilityParent() -> Any? {
+        textView
+    }
+
+    override func accessibilityLabel() -> String? {
+        taskLabel
+    }
+
+    override func accessibilityTitle() -> String? {
+        taskLabel
+    }
+
+    override func accessibilityValue() -> Any? {
+        NSNumber(value: isChecked ? 1 : 0)
+    }
+
+    override func accessibilityFrame() -> NSRect {
+        guard let textView else { return .zero }
+        return textView.screenRect(forCharacterRange: boxRange)
+    }
+
+    override func isAccessibilityEnabled() -> Bool {
+        true
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        true
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let textView else { return false }
+        textView.toggleCheckbox(at: boxRange.location)
+        return true
     }
 }

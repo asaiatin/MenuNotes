@@ -61,14 +61,23 @@ struct ContentView: View {
                     }
                 }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Notes")
 
-            IconButton(symbol: "plus", help: "New Note (⌘N)") {
+            IconButton(
+                symbol: "plus",
+                label: "New Note",
+                help: "New Note (⌘N)"
+            ) {
                 store.newNote()
                 DispatchQueue.main.async { SmartTextView.active?.focus() }
             }
-            IconButton(symbol: ui.pinned ? "pin.fill" : "pin",
-                       help: ui.pinned ? "Unpin (closes when you click away)" : "Pin (stay open)",
-                       active: ui.pinned) {
+            IconButton(
+                symbol: ui.pinned ? "pin.fill" : "pin",
+                label: "Pin popover",
+                help: ui.pinned ? "Unpin (closes when you click away)" : "Pin (stay open)",
+                isToggled: ui.pinned
+            ) {
                 ui.pinned.toggle()
             }
             optionsMenu
@@ -105,6 +114,8 @@ struct ContentView: View {
         .fixedSize()
         .frame(width: 26, height: 26)
         .help("More")
+        .accessibilityLabel("More options")
+        .accessibilityHint("Shows note, display, and app options")
     }
 
     // MARK: Footer
@@ -203,29 +214,66 @@ private struct TabPill: View {
         .contextMenu {
             Button("Delete Note", action: delete)
         }
+        .accessibilityLabel(title)
+        .accessibilitySelected(isSelected)
+        .accessibilityAction(named: "Delete Note", delete)
     }
 }
 
 private struct IconButton: View {
     let symbol: String
+    let label: String
     let help: String
-    var active = false
+    var hint: String? = nil
+    var isToggled: Bool? = nil
     let action: () -> Void
     @State private var hovering = false
+
+    private var isActive: Bool { isToggled ?? false }
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(active ? Color.accentColor : (hovering ? Color.primary : Color.secondary))
+                .foregroundStyle(isActive ? Color.accentColor : (hovering ? Color.primary : Color.secondary))
                 .frame(width: 26, height: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hovering ? 0.06 : 0))
                 )
                 .contentShape(Rectangle())
+                .accessibilityHidden(true)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(help)
+        .accessibilityLabel(label)
+        .accessibilityHint(hint ?? help)
+        .modifier(ToggleAccessibilityModifier(isToggled: isToggled))
+    }
+}
+
+private struct ToggleAccessibilityModifier: ViewModifier {
+    let isToggled: Bool?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let isToggled {
+            content
+                .accessibilityValue(isToggled ? "On" : "Off")
+                .accessibilitySelected(isToggled)
+        } else {
+            content
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func accessibilitySelected(_ isSelected: Bool) -> some View {
+        if isSelected {
+            accessibilityAddTraits(.isSelected)
+        } else {
+            accessibilityRemoveTraits(.isSelected)
+        }
     }
 }
