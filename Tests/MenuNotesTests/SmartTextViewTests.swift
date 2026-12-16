@@ -23,10 +23,12 @@ final class SmartTextViewTests: XCTestCase {
         """
 
         let editor = EditorView(
-            text: .constant(note),
             noteID: "note-1",
+            externalRevision: 0,
             fontSize: 14,
             monospaced: false,
+            textForNote: { _ in note },
+            onTextChange: { _ in },
             onEscape: {}
         )
         let coordinator = editor.makeCoordinator()
@@ -40,10 +42,12 @@ final class SmartTextViewTests: XCTestCase {
 
     func testEmptyInitialLoadSkipsRestyleAndSetsTypingAttributes() throws {
         let editor = EditorView(
-            text: .constant(""),
             noteID: "empty-note",
+            externalRevision: 0,
             fontSize: 15,
             monospaced: true,
+            textForNote: { _ in "" },
+            onTextChange: { _ in },
             onEscape: {}
         )
         let coordinator = editor.makeCoordinator()
@@ -230,10 +234,12 @@ final class SmartTextViewTests: XCTestCase {
 
     func testNoteSwitchAndDiskReloadInvalidateInFlightLinkScan() throws {
         let editorA = EditorView(
-            text: .constant("Old note https://old.example.com"),
             noteID: "note-a",
+            externalRevision: 0,
             fontSize: 14,
             monospaced: false,
+            textForNote: { _ in "Old note https://old.example.com" },
+            onTextChange: { _ in },
             onEscape: {}
         )
         let coordinator = editorA.makeCoordinator()
@@ -272,10 +278,12 @@ final class SmartTextViewTests: XCTestCase {
 
         // Switch to note B while note A's scan is still in flight.
         let editorB = EditorView(
-            text: .constant("New note plain text"),
             noteID: "note-b",
+            externalRevision: 0,
             fontSize: 14,
             monospaced: false,
+            textForNote: { _ in "New note plain text" },
+            onTextChange: { _ in },
             onEscape: {}
         )
         editorB.updateScrollView(scroll, coordinator: coordinator)
@@ -292,10 +300,12 @@ final class SmartTextViewTests: XCTestCase {
         // Verify disk reload for the same noteID also invalidates generation.
         let generationBeforeReload = tv.linkDetectionGeneration
         let editorBReloaded = EditorView(
-            text: .constant("Reloaded from disk"),
             noteID: "note-b",
+            externalRevision: 1,
             fontSize: 14,
             monospaced: false,
+            textForNote: { _ in "Reloaded from disk" },
+            onTextChange: { _ in },
             onEscape: {}
         )
         editorBReloaded.updateScrollView(scroll, coordinator: coordinator)

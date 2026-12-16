@@ -7,30 +7,29 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(Settings.fontSizeKey) private var fontSize = Settings.defaultFontSize
     @AppStorage(Settings.monospacedKey) private var monospaced = false
-    @State private var announcementWork: DispatchWorkItem?
-    @State private var isFooterVisible = false
     @ScaledMetric(relativeTo: .callout) private var headerMinHeight: CGFloat = 40
     @ScaledMetric(relativeTo: .callout) private var iconButtonSize: CGFloat = 26
-    @ScaledMetric(relativeTo: .caption) private var footerMinHeight: CGFloat = 28
-    @ScaledMetric(relativeTo: .caption) private var statusDotSize: CGFloat = 5
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider().opacity(0.6)
-            if let note = store.selected {
+            if let tab = store.selected {
                 EditorView(
-                    text: Binding(
-                        get: { store.text(for: note.id) },
-                        set: { store.update(note.id, text: $0) }
-                    ),
-                    noteID: note.id,
+                    noteID: tab.id,
+                    externalRevision: store.externalRevision,
                     fontSize: fontSize,
                     monospaced: monospaced,
+                    textForNote: { store.text(for: $0) },
+                    onTextChange: { store.update(tab.id, text: $0) },
                     onEscape: ui.close
                 )
             }
-            footer
+            FooterView(
+                state: store.footer,
+                currentSize: { ui.popoverSize },
+                onResize: { ui.onResize?($0) }
+            )
         }
         .frame(minWidth: Settings.minPopoverSize.width, minHeight: Settings.minPopoverSize.height)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -43,14 +42,14 @@ struct ContentView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 2) {
-                        ForEach(store.notes) { note in
+                        ForEach(store.tabs) { tab in
                             TabPill(
-                                title: note.title,
-                                isSelected: note.id == store.selectedID,
-                                select: { store.select(note.id) },
-                                delete: { store.delete(note.id) }
+                                title: tab.title,
+                                isSelected: tab.id == store.selectedID,
+                                select: { store.select(tab.id) },
+                                delete: { store.delete(tab.id) }
                             )
-                            .id(note.id)
+                            .id(tab.id)
                         }
                     }
                     .padding(.horizontal, 6)
@@ -124,27 +123,38 @@ struct ContentView: View {
         .accessibilityHint("Shows note, display, and app options")
     }
 
-    // MARK: Footer
+}
 
-    private var footer: some View {
+// MARK: - Components
+
+private struct FooterView: View {
+    @ObservedObject var state: FooterState
+    let currentSize: () -> NSSize
+    let onResize: (NSSize) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var announcementWork: DispatchWorkItem?
+    @State private var isFooterVisible = false
+    @ScaledMetric(relativeTo: .caption) private var footerMinHeight: CGFloat = 28
+    @ScaledMetric(relativeTo: .caption) private var statusDotSize: CGFloat = 5
+
+    var body: some View {
         HStack(spacing: 8) {
-            Text(stats)
+            Text(state.statsText)
                 .monospacedDigit()
             Spacer(minLength: 8)
             HStack(spacing: 5) {
                 Circle()
-                    .fill(store.isSaving ? Color.orange : Color.green)
+                    .fill(state.isSaving ? Color.orange : Color.green)
                     .frame(width: statusDotSize, height: statusDotSize)
                     .opacity(0.8)
                     .accessibilityHidden(true)
-                Text(store.isSaving ? "Saving" : "Saved")
+                Text(state.isSaving ? "Saving" : "Saved")
             }
             .fixedSize()
             .accessibilityElement(children: .combine)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.isSaving)
-            ResizeHandle(currentSize: { ui.popoverSize }) { newSize in
-                ui.onResize?(newSize)
-            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: state.isSaving)
+            ResizeHandle(currentSize: currentSize, onResize: onResize)
         }
         .font(.caption)
         .foregroundStyle(.tertiary)
@@ -157,7 +167,7 @@ struct ContentView: View {
             isFooterVisible = false
             cancelSaveAnnouncement()
         }
-        .onChange(of: store.isSaving) { isSaving in
+        .onChange(of: state.isSaving) { isSaving in
             if isSaving {
                 cancelSaveAnnouncement()
             } else {
@@ -170,7 +180,7 @@ struct ContentView: View {
         cancelSaveAnnouncement()
         guard isFooterVisible else { return }
         let work = DispatchWorkItem {
-            guard self.isFooterVisible, !self.store.isSaving else { return }
+            guard self.isFooterVisible, !self.state.isSaving else { return }
             NSAccessibility.post(
                 element: NSApplication.shared,
                 notification: .announcementRequested,
@@ -189,15 +199,7 @@ struct ContentView: View {
         announcementWork?.cancel()
         announcementWork = nil
     }
-
-    private var stats: String {
-        let text = store.selected?.text ?? ""
-        let words = text.split { $0.isWhitespace || $0.isNewline }.count
-        return "\(words) \(words == 1 ? "word" : "words") · \(text.count) chars"
-    }
 }
-
-// MARK: - Components
 
 private struct TabPill: View {
     let title: String

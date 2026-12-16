@@ -105,10 +105,12 @@ final class LinkSchemeFilterTests: XCTestCase {
     func testCoordinatorClickedOnLinkEnforcesAllowlistAndAlwaysReturnsTrue() throws {
         var openedURLs: [URL] = []
         let editor = EditorView(
-            text: .constant(""),
             noteID: "note-1",
+            externalRevision: 0,
             fontSize: 14,
             monospaced: false,
+            textForNote: { _ in "" },
+            onTextChange: { _ in },
             onEscape: {}
         )
         let coordinator = editor.makeCoordinator()
