@@ -69,7 +69,7 @@ final class NoteStorePersistenceTests: XCTestCase {
 
         store.flushSynchronously()
 
-        XCTAssertFalse(store.notes.contains(where: { $0.id == "note-a" }))
+        XCTAssertFalse(store.tabs.contains(where: { $0.id == "note-a" }))
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: fileA.path),
             "FIFO ordering must ensure delete runs after the earlier queued write"
@@ -107,7 +107,7 @@ final class NoteStorePersistenceTests: XCTestCase {
         store.select("note-a")
         store.flushSynchronously()
 
-        XCTAssertFalse(store.notes.contains(where: { $0.id == blankID }))
+        XCTAssertFalse(store.tabs.contains(where: { $0.id == blankID }))
         XCTAssertFalse(FileManager.default.fileExists(atPath: noteURL(blankID).path))
     }
 
@@ -122,7 +122,7 @@ final class NoteStorePersistenceTests: XCTestCase {
         store.reloadFromDisk()
         XCTAssertEqual(store.text(for: "note-reload"), "in-memory edit")
         XCTAssertFalse(
-            store.notes.contains(where: { $0.id == "note-external" }),
+            store.tabs.contains(where: { $0.id == "note-external" }),
             "reloadFromDisk should skip while pendingSaves is non-empty"
         )
 
@@ -131,14 +131,14 @@ final class NoteStorePersistenceTests: XCTestCase {
         XCTAssertTrue(store.isSaving)
         store.reloadFromDisk()
         XCTAssertFalse(
-            store.notes.contains(where: { $0.id == "note-external" }),
+            store.tabs.contains(where: { $0.id == "note-external" }),
             "reloadFromDisk should skip while inFlightOperations > 0"
         )
 
         // 3. Succeeds once background writes complete and counters drain on MainActor.
         try await waitUntilNotSaving(store)
         store.reloadFromDisk()
-        XCTAssertTrue(store.notes.contains(where: { $0.id == "note-external" }))
+        XCTAssertTrue(store.tabs.contains(where: { $0.id == "note-external" }))
         XCTAssertEqual(store.text(for: "note-external"), "added externally")
     }
 
@@ -193,7 +193,7 @@ final class NoteStorePersistenceTests: XCTestCase {
 
         let store = NoteStore(folder: tempFolder, saveDelay: 10.0)
         for noteID in noteIDs {
-            XCTAssertTrue(store.notes.contains(where: { $0.id == noteID }))
+            XCTAssertTrue(store.tabs.contains(where: { $0.id == noteID }))
         }
 
         defer {
