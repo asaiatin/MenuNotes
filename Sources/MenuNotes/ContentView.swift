@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ContentView: View {
@@ -5,9 +6,12 @@ struct ContentView: View {
 
     @EnvironmentObject private var store: NoteStore
     @EnvironmentObject private var ui: UIState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(Settings.fontSizeKey) private var fontSize = Settings.defaultFontSize
     @AppStorage(Settings.monospacedKey) private var monospaced = false
     @State private var launchAtLogin = LoginItem.isEnabled
+    @State private var announcementWork: DispatchWorkItem?
+    @State private var isFooterVisible = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,7 +54,11 @@ struct ContentView: View {
                     .padding(.horizontal, 6)
                 }
                 .onChange(of: store.selectedID) { id in
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id) }
+                    if reduceMotion {
+                        proxy.scrollTo(id)
+                    } else {
+                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id) }
+                    }
                 }
             }
 
@@ -111,14 +119,52 @@ struct ContentView: View {
                     .fill(store.isSaving ? Color.orange : Color.green)
                     .frame(width: 5, height: 5)
                     .opacity(0.8)
+                    .accessibilityHidden(true)
                 Text(store.isSaving ? "Saving" : "Saved")
             }
-            .animation(.easeInOut(duration: 0.2), value: store.isSaving)
+            .accessibilityElement(children: .combine)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.isSaving)
         }
         .font(.system(size: 11))
         .foregroundStyle(.tertiary)
         .padding(.horizontal, 14)
         .frame(height: 28)
+        .onAppear { isFooterVisible = true }
+        .onDisappear {
+            isFooterVisible = false
+            cancelSaveAnnouncement()
+        }
+        .onChange(of: store.isSaving) { isSaving in
+            if isSaving {
+                cancelSaveAnnouncement()
+            } else {
+                scheduleSaveAnnouncement()
+            }
+        }
+    }
+
+    private func scheduleSaveAnnouncement() {
+        cancelSaveAnnouncement()
+        guard isFooterVisible else { return }
+        let work = DispatchWorkItem {
+            guard self.isFooterVisible, !self.store.isSaving else { return }
+            NSAccessibility.post(
+                element: NSApplication.shared,
+                notification: .announcementRequested,
+                userInfo: [
+                    .announcement: "Saved",
+                    .priority: NSAccessibilityPriorityLevel.low.rawValue
+                ]
+            )
+            self.announcementWork = nil
+        }
+        announcementWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func cancelSaveAnnouncement() {
+        announcementWork?.cancel()
+        announcementWork = nil
     }
 
     private var stats: String {
