@@ -36,7 +36,10 @@ final class NoteStore: ObservableObject {
     let folder: URL
     private var pendingSaves: [String: DispatchWorkItem] = [:]
     private let fm = FileManager.default
-    private let saveDelay: TimeInterval = 0.4
+    private let saveDelay: TimeInterval
+    private let ioQueue = DispatchQueue(label: "io.github.menunotes.notestore.io", qos: .utility)
+    private var inFlightOperations = 0
+    private var inFlightWrites = 0
 
     private enum Keys {
         static let order = "noteOrder"
@@ -44,10 +47,15 @@ final class NoteStore: ObservableObject {
         static let launched = "hasLaunchedBefore"
     }
 
-    init() {
-        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        folder = support.appendingPathComponent("MenuNotes/Notes", isDirectory: true)
-        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    init(folder: URL? = nil, saveDelay: TimeInterval = 0.4) {
+        if let folder {
+            self.folder = folder
+        } else {
+            let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            self.folder = support.appendingPathComponent("MenuNotes/Notes", isDirectory: true)
+        }
+        self.saveDelay = saveDelay
+        try? fm.createDirectory(at: self.folder, withIntermediateDirectories: true)
 
         load()
         if notes.isEmpty {
@@ -101,7 +109,10 @@ final class NoteStore: ObservableObject {
     func delete(_ id: String) {
         guard let i = notes.firstIndex(where: { $0.id == id }) else { return }
         cancelSave(id)
-        try? fm.trashItem(at: url(for: id), resultingItemURL: nil)
+        let targetURL = url(for: id)
+        enqueueDiskOperation {
+            try? FileManager.default.trashItem(at: targetURL, resultingItemURL: nil)
+        }
         notes.remove(at: i)
         saveOrder()
         if notes.isEmpty {
@@ -119,27 +130,42 @@ final class NoteStore: ObservableObject {
 
     func revealInFinder() {
         flush()
-        if let selected {
-            NSWorkspace.shared.activateFileViewerSelecting([url(for: selected.id)])
-        } else {
-            NSWorkspace.shared.open(folder)
+        let targetURL = selected.map { url(for: $0.id) }
+        let folderURL = folder
+        ioQueue.async {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let targetURL {
+                        NSWorkspace.shared.activateFileViewerSelecting([targetURL])
+                    } else {
+                        NSWorkspace.shared.open(folderURL)
+                    }
+                }
+            }
         }
     }
 
     // MARK: Persistence
 
     func flush() {
-        for (id, work) in pendingSaves {
+        let pending = pendingSaves
+        pendingSaves.removeAll()
+        for (id, work) in pending {
             work.cancel()
             write(id)
         }
-        pendingSaves.removeAll()
-        isSaving = false
+        updateIsSaving()
+    }
+
+    /// Flushes pending edits and blocks until all queued disk mutations complete.
+    func flushSynchronously() {
+        flush()
+        ioQueue.sync {}
     }
 
     /// Picks up files that were added or edited outside the app.
     func reloadFromDisk() {
-        guard pendingSaves.isEmpty else { return }
+        guard pendingSaves.isEmpty, inFlightOperations == 0 else { return }
         let before = notes
         load()
         if notes.isEmpty { notes = before; return }
@@ -183,7 +209,10 @@ final class NoteStore: ObservableObject {
     private func discardIfBlank(_ id: String) {
         guard notes.count > 1, let i = notes.firstIndex(where: { $0.id == id }), notes[i].isBlank else { return }
         cancelSave(id)
-        try? fm.removeItem(at: url(for: id))
+        let targetURL = url(for: id)
+        enqueueDiskOperation {
+            try? FileManager.default.removeItem(at: targetURL)
+        }
         notes.remove(at: i)
         saveOrder()
     }
@@ -191,29 +220,60 @@ final class NoteStore: ObservableObject {
     private func scheduleSave(_ id: String) {
         pendingSaves[id]?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.pendingSaves[id] = nil
-            self.write(id)
-            self.isSaving = !self.pendingSaves.isEmpty
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pendingSaves[id] = nil
+                self.write(id)
+                self.updateIsSaving()
+            }
         }
         pendingSaves[id] = work
-        isSaving = true
+        updateIsSaving()
         DispatchQueue.main.asyncAfter(deadline: .now() + saveDelay, execute: work)
     }
 
     private func cancelSave(_ id: String) {
         pendingSaves[id]?.cancel()
         pendingSaves[id] = nil
-        isSaving = !pendingSaves.isEmpty
+        updateIsSaving()
     }
 
     private func write(_ id: String) {
         guard let note = notes.first(where: { $0.id == id }) else { return }
-        do {
-            try note.text.write(to: url(for: id), atomically: true, encoding: .utf8)
-        } catch {
-            NSLog("MenuNotes: failed to save \(id): \(error)")
+        let text = note.text
+        let destination = url(for: id)
+        enqueueDiskOperation(isWrite: true) {
+            do {
+                try text.write(to: destination, atomically: true, encoding: .utf8)
+            } catch {
+                NSLog("MenuNotes: failed to save \(id): \(error)")
+            }
         }
+    }
+
+    private func enqueueDiskOperation(isWrite: Bool = false, _ operation: @escaping @Sendable () -> Void) {
+        inFlightOperations += 1
+        if isWrite {
+            inFlightWrites += 1
+            updateIsSaving()
+        }
+        ioQueue.async { [weak self] in
+            operation()
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.inFlightOperations = max(0, self.inFlightOperations - 1)
+                    if isWrite {
+                        self.inFlightWrites = max(0, self.inFlightWrites - 1)
+                        self.updateIsSaving()
+                    }
+                }
+            }
+        }
+    }
+
+    private func updateIsSaving() {
+        isSaving = !pendingSaves.isEmpty || inFlightWrites > 0
     }
 
     private func saveOrder() {

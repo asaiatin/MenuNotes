@@ -6,10 +6,6 @@ let package = Package(
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(name: "MenuNotes", path: "Sources/MenuNotes"),
-        .testTarget(
-            name: "MenuNotesTests",
-            dependencies: ["MenuNotes"],
-            path: "Tests/MenuNotesTests"
-        )
+        .testTarget(name: "MenuNotesTests", dependencies: ["MenuNotes"], path: "Tests/MenuNotesTests")
     ]
 )
