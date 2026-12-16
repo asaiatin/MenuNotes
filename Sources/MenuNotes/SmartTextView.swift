@@ -11,6 +11,76 @@ enum Markdown {
     static let links = try! NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 }
 
+/// Cached styling objects rebuilt only when `baseFontSize` or `monospaced` changes.
+struct StyleCache {
+    let fontSize: CGFloat
+    let monospaced: Bool
+    let bodyFont: NSFont
+    let paragraphStyle: NSParagraphStyle
+    let baseAttributes: [NSAttributedString.Key: Any]
+    let headingFonts: [NSFont]
+    let headingAttributes: [[NSAttributedString.Key: Any]]
+    let inlineCodeFont: NSFont
+    let inlineCodeAttributes: [NSAttributedString.Key: Any]
+    let checkedAttributes: [NSAttributedString.Key: Any]
+
+    static func make(fontSize: CGFloat, monospaced: Bool) -> StyleCache {
+        func makeFont(size: CGFloat, weight: NSFont.Weight = .regular, mono: Bool = monospaced) -> NSFont {
+            mono
+                ? .monospacedSystemFont(ofSize: size, weight: weight)
+                : .systemFont(ofSize: size, weight: weight)
+        }
+
+        let bodyFont = makeFont(size: fontSize)
+        let mutableParagraph = NSMutableParagraphStyle()
+        mutableParagraph.lineSpacing = round(fontSize * 0.28)
+        mutableParagraph.paragraphSpacing = round(fontSize * 0.12)
+        mutableParagraph.tabStops = []
+        mutableParagraph.defaultTabInterval = fontSize * 1.7
+        let paragraphStyle = (mutableParagraph.copy() as? NSParagraphStyle) ?? mutableParagraph
+
+        let baseAttributes: [NSAttributedString.Key: Any] = [
+            .font: bodyFont,
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: paragraphStyle,
+        ]
+
+        let headingFonts: [NSFont] = (1...6).map { level in
+            let size = fontSize + CGFloat(max(0, 4 - level)) * 1.5
+            return makeFont(size: size, weight: .semibold)
+        }
+        let headingAttributes: [[NSAttributedString.Key: Any]] = headingFonts.map { [.font: $0] }
+
+        let inlineCodeFont = makeFont(size: fontSize * 0.92, mono: true)
+        let inlineCodeAttributes: [NSAttributedString.Key: Any] = [
+            .font: inlineCodeFont,
+            .backgroundColor: NSColor.quaternaryLabelColor.withAlphaComponent(0.12),
+        ]
+
+        let checkedAttributes: [NSAttributedString.Key: Any] = [
+            .foregroundColor: NSColor.tertiaryLabelColor,
+            .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+        ]
+
+        return StyleCache(
+            fontSize: fontSize,
+            monospaced: monospaced,
+            bodyFont: bodyFont,
+            paragraphStyle: paragraphStyle,
+            baseAttributes: baseAttributes,
+            headingFonts: headingFonts,
+            headingAttributes: headingAttributes,
+            inlineCodeFont: inlineCodeFont,
+            inlineCodeAttributes: inlineCodeAttributes,
+            checkedAttributes: checkedAttributes
+        )
+    }
+
+    func headingFont(forLevel level: Int) -> NSFont {
+        headingFonts[min(max(level, 1), headingFonts.count) - 1]
+    }
+}
+
 /// Plain-text editor with smart list handling and light Markdown styling.
 /// The file on disk always stays plain Markdown; styling is display-only.
 final class SmartTextView: NSTextView, NSTextStorageDelegate {
@@ -19,6 +89,21 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
     var onEscape: (() -> Void)?
     var baseFontSize: CGFloat = 14
     var monospaced = false
+
+    private(set) var styleCache: StyleCache?
+    private(set) var restyleCount = 0
+
+    var linkDetectionDebounceInterval: TimeInterval = 0.15
+    private(set) var linkDetectionGeneration: UInt64 = 0
+    private let linkDetectionQueue = DispatchQueue(label: "io.github.menunotes.link-detection", qos: .userInitiated)
+    private var pendingLinkRange: NSRange?
+    private var linkDetectionDebounceWorkItem: DispatchWorkItem?
+    var linkScanner: ((String) -> [(NSRange, URL)])?
+    var onLinkDetectionResult: ((_ generation: UInt64, _ applied: Bool) -> Void)?
+
+    deinit {
+        linkDetectionDebounceWorkItem?.cancel()
+    }
 
     // MARK: Setup
 
@@ -44,6 +129,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .cursor: NSCursor.pointingHand,
         ]
+        ensureStyleCache()
         textStorage?.delegate = self
     }
 
@@ -57,32 +143,36 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
     }
 
     func applyAppearance() {
-        typingAttributes = baseAttributes
-        if let storage = textStorage {
-            restyle(storage, range: NSRange(location: 0, length: storage.length))
-        }
+        let styles = ensureStyleCache()
+        typingAttributes = styles.baseAttributes
+        invalidateLinkDetection()
+        guard let storage = textStorage, storage.length > 0 else { return }
+        let fullRange = NSRange(location: 0, length: storage.length)
+        storage.beginEditing()
+        restyle(storage, range: fullRange)
+        storage.endEditing()
+        scheduleLinkDetection(for: fullRange)
+    }
+
+    func invalidateLinkDetection() {
+        linkDetectionDebounceWorkItem?.cancel()
+        linkDetectionDebounceWorkItem = nil
+        pendingLinkRange = nil
+        linkDetectionGeneration &+= 1
     }
 
     // MARK: Styling
 
-    private func font(size: CGFloat? = nil, weight: NSFont.Weight = .regular, mono: Bool? = nil) -> NSFont {
-        let s = size ?? baseFontSize
-        return (mono ?? monospaced)
-            ? .monospacedSystemFont(ofSize: s, weight: weight)
-            : .systemFont(ofSize: s, weight: weight)
-    }
-
-    private var paragraphStyle: NSParagraphStyle {
-        let p = NSMutableParagraphStyle()
-        p.lineSpacing = round(baseFontSize * 0.28)
-        p.paragraphSpacing = round(baseFontSize * 0.12)
-        p.tabStops = []
-        p.defaultTabInterval = baseFontSize * 1.7
-        return p
-    }
-
-    private var baseAttributes: [NSAttributedString.Key: Any] {
-        [.font: font(), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraphStyle]
+    @discardableResult
+    private func ensureStyleCache() -> StyleCache {
+        if let cache = styleCache,
+           cache.fontSize == baseFontSize,
+           cache.monospaced == monospaced {
+            return cache
+        }
+        let cache = StyleCache.make(fontSize: baseFontSize, monospaced: monospaced)
+        styleCache = cache
+        return cache
     }
 
     func textStorage(
@@ -92,12 +182,15 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
         guard editedMask.contains(.editedCharacters) else { return }
         let range = (textStorage.string as NSString).paragraphRange(for: editedRange)
         restyle(textStorage, range: range)
+        scheduleLinkDetection(for: range, editedRange: editedRange, delta: delta)
     }
 
     private func restyle(_ storage: NSTextStorage, range: NSRange) {
         guard range.length > 0, NSMaxRange(range) <= storage.length else { return }
+        restyleCount += 1
+        let styles = ensureStyleCache()
         let text = storage.string as NSString
-        storage.setAttributes(baseAttributes, range: range)
+        storage.setAttributes(styles.baseAttributes, range: range)
 
         text.enumerateSubstrings(in: range, options: [.byParagraphs]) { line, lineRange, _, _ in
             guard let line else { return }
@@ -107,8 +200,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
 
             if let m = Markdown.heading.firstMatch(in: line, range: all) {
                 let level = m.range(at: 1).length
-                let size = self.baseFontSize + CGFloat(max(0, 4 - level)) * 1.5
-                storage.addAttribute(.font, value: self.font(size: size, weight: .semibold), range: lineRange)
+                storage.addAttribute(.font, value: styles.headingFont(forLevel: level), range: lineRange)
                 storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: abs(m.range(at: 1)))
             } else if let m = Markdown.listItem.firstMatch(in: line, range: all) {
                 storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: abs(m.range(at: 2)))
@@ -122,10 +214,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
                     let contentStart = NSMaxRange(m.range)
                     if checked, contentStart < ns.length {
                         let content = abs(NSRange(location: contentStart, length: ns.length - contentStart))
-                        storage.addAttributes([
-                            .foregroundColor: NSColor.tertiaryLabelColor,
-                            .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-                        ], range: content)
+                        storage.addAttributes(styles.checkedAttributes, range: content)
                     }
                 }
             } else if Markdown.quote.firstMatch(in: line, range: all) != nil {
@@ -133,17 +222,145 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
             }
 
             for m in Markdown.inlineCode.matches(in: line, range: all) {
-                storage.addAttributes([
-                    .font: self.font(size: self.baseFontSize * 0.92, mono: true),
-                    .backgroundColor: NSColor.quaternaryLabelColor.withAlphaComponent(0.12),
-                ], range: abs(m.range))
+                storage.addAttributes(styles.inlineCodeAttributes, range: abs(m.range))
+            }
+        }
+    }
+
+    private func scheduleLinkDetection(for range: NSRange, editedRange: NSRange? = nil, delta: Int = 0) {
+        linkDetectionDebounceWorkItem?.cancel()
+        linkDetectionDebounceWorkItem = nil
+        linkDetectionGeneration &+= 1
+
+        let storageLength = textStorage?.length ?? 0
+        guard storageLength > 0 else {
+            pendingLinkRange = nil
+            return
+        }
+
+        var updatedPending: NSRange?
+        if let existing = pendingLinkRange {
+            if let editedRange {
+                let oldEditEnd = editedRange.location + editedRange.length - delta
+                var start = existing.location
+                var end = NSMaxRange(existing)
+
+                if start >= oldEditEnd {
+                    start += delta
+                } else if start > editedRange.location {
+                    start = editedRange.location
+                }
+
+                if end >= oldEditEnd {
+                    end += delta
+                } else if end > editedRange.location {
+                    end = NSMaxRange(editedRange)
+                }
+
+                let clampedStart = min(max(0, start), storageLength)
+                let clampedEnd = min(max(clampedStart, end), storageLength)
+                if clampedEnd > clampedStart {
+                    updatedPending = NSRange(location: clampedStart, length: clampedEnd - clampedStart)
+                }
+            } else {
+                let clampedStart = min(max(0, existing.location), storageLength)
+                let clampedEnd = min(max(clampedStart, NSMaxRange(existing)), storageLength)
+                if clampedEnd > clampedStart {
+                    updatedPending = NSRange(location: clampedStart, length: clampedEnd - clampedStart)
+                }
             }
         }
 
-        Markdown.links.enumerateMatches(in: storage.string, range: range) { result, _, _ in
-            guard let result, let url = result.url else { return }
-            storage.addAttribute(.link, value: url, range: result.range)
+        let clampedStart = min(max(0, range.location), storageLength)
+        let clampedEnd = min(max(clampedStart, NSMaxRange(range)), storageLength)
+        let clampedRange = NSRange(location: clampedStart, length: clampedEnd - clampedStart)
+
+        if let existing = updatedPending, clampedRange.length > 0 {
+            pendingLinkRange = NSUnionRange(existing, clampedRange)
+        } else if clampedRange.length > 0 {
+            pendingLinkRange = clampedRange
+        } else {
+            pendingLinkRange = updatedPending
         }
+
+        guard let targetRange = pendingLinkRange, targetRange.length > 0 else {
+            pendingLinkRange = nil
+            return
+        }
+
+        let generation = linkDetectionGeneration
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.startLinkDetectionScan(for: generation)
+        }
+        linkDetectionDebounceWorkItem = workItem
+
+        if linkDetectionDebounceInterval > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + linkDetectionDebounceInterval, execute: workItem)
+        } else {
+            DispatchQueue.main.async(execute: workItem)
+        }
+    }
+
+    private func startLinkDetectionScan(for generation: UInt64) {
+        guard generation == linkDetectionGeneration else { return }
+        linkDetectionDebounceWorkItem = nil
+        guard let storage = textStorage, let pending = pendingLinkRange else { return }
+
+        let storageLength = storage.length
+        let start = min(max(0, pending.location), storageLength)
+        let end = min(max(start, NSMaxRange(pending)), storageLength)
+        guard end > start else {
+            pendingLinkRange = nil
+            return
+        }
+
+        let scanRange = NSRange(location: start, length: end - start)
+        let slice = (storage.string as NSString).substring(with: scanRange)
+        let customScanner = linkScanner
+
+        linkDetectionQueue.async { [weak self] in
+            let matches: [(NSRange, URL)]
+            if let customScanner {
+                matches = customScanner(slice).map { (localRange, url) in
+                    (NSRange(location: scanRange.location + localRange.location, length: localRange.length), url)
+                }
+            } else {
+                var detected: [(NSRange, URL)] = []
+                let sliceRange = NSRange(location: 0, length: (slice as NSString).length)
+                Markdown.links.enumerateMatches(in: slice, range: sliceRange) { result, _, _ in
+                    guard let result, let url = result.url else { return }
+                    let absRange = NSRange(location: scanRange.location + result.range.location, length: result.range.length)
+                    detected.append((absRange, url))
+                }
+                matches = detected
+            }
+
+            DispatchQueue.main.async { [weak self] in
+                self?.applyDetectedLinks(matches, for: generation)
+            }
+        }
+    }
+
+    private func applyDetectedLinks(_ matches: [(NSRange, URL)], for generation: UInt64) {
+        guard generation == linkDetectionGeneration else {
+            onLinkDetectionResult?(generation, false)
+            return
+        }
+        pendingLinkRange = nil
+        guard let storage = textStorage else {
+            onLinkDetectionResult?(generation, false)
+            return
+        }
+
+        if !matches.isEmpty {
+            let length = storage.length
+            storage.beginEditing()
+            for (range, url) in matches where range.location >= 0 && NSMaxRange(range) <= length {
+                storage.addAttribute(.link, value: url, range: range)
+            }
+            storage.endEditing()
+        }
+        onLinkDetectionResult?(generation, true)
     }
 
     // MARK: Smart editing
