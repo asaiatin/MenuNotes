@@ -143,6 +143,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
         ]
         ensureStyleCache()
         textStorage?.delegate = self
+        setAccessibilityHelp("Press Control-Tab or Control-Shift-Tab to move focus out of the editor to header controls.")
     }
 
     override func viewDidMoveToWindow() {
@@ -571,13 +572,33 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
         super.mouseDown(with: event)
     }
 
+    override func keyDown(with event: NSEvent) {
+        if handleFocusExit(with: event) { return }
+        super.keyDown(with: event)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleFocusExit(with: event) { return true }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.keyCode == 36, flags == .command, window?.firstResponder === self {
             toggleCheckbox(at: selectedRange().location)
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    private func handleFocusExit(with event: NSEvent) -> Bool {
+        guard event.keyCode == 48, window?.firstResponder === self else { return false }
+        let modifiers = event.modifierFlags.intersection([.control, .shift, .option, .command])
+        if modifiers == .control {
+            window?.selectNextKeyView(self)
+            return true
+        }
+        if modifiers == [.control, .shift] {
+            window?.selectPreviousKeyView(self)
+            return true
+        }
+        return false
     }
 
     override func cancelOperation(_ sender: Any?) {

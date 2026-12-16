@@ -470,8 +470,12 @@ extension Note {
     - ⌥⌘N  show or hide from anywhere
     - ⌘N  new note, ⌘1–9 jump to a note
     - ⌘[ and ⌘]  previous and next note
+    - ⇧⌘P  pin or unpin window
+    - ⇧⌘C  copy note, ⇧⌘R  show in Finder, ⌘⌫  delete note
+    - ⇧⌘M  monospaced font, ⇧⌘L  launch at login
     - ⌘+ and ⌘−  text size
     - ⌘F  find, Esc  close
+    - ⌃Tab / ⌃⇧Tab  move focus out of editor to header controls
 
     Notes are plain Markdown files. Open ··· → Show in Finder to see them.
     """
