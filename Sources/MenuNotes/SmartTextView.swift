@@ -9,6 +9,17 @@ enum Markdown {
     static let quote = try! NSRegularExpression(pattern: #"^[ \t]*>"#)
     static let inlineCode = try! NSRegularExpression(pattern: #"`[^`\n]+`"#)
     static let links = try! NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    static let allowedLinkSchemes: Set<String> = ["http", "https", "mailto"]
+
+    static func isAllowedLinkURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), allowedLinkSchemes.contains(scheme) else {
+            return false
+        }
+        if scheme == "http" || scheme == "https" {
+            guard let host = url.host, !host.isEmpty else { return false }
+        }
+        return true
+    }
 }
 
 /// Plain-text editor with smart list handling and light Markdown styling.
@@ -141,7 +152,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
         }
 
         Markdown.links.enumerateMatches(in: storage.string, range: range) { result, _, _ in
-            guard let result, let url = result.url else { return }
+            guard let result, let url = result.url, Markdown.isAllowedLinkURL(url) else { return }
             storage.addAttribute(.link, value: url, range: result.range)
         }
     }
