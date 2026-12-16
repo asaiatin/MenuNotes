@@ -3,12 +3,12 @@ import XCTest
 @testable import MenuNotes
 
 final class NoteStoreSortTests: XCTestCase {
-    private func makeNote(_ id: String, createdOffset: TimeInterval) -> Note {
-        Note(id: id, text: "Content for \(id)", created: Date(timeIntervalSince1970: 1_700_000_000 + createdOffset))
+    private func makeNote(_ id: String, createdOffset: TimeInterval) -> NoteTab {
+        NoteTab(id: id, title: "Content for \(id)", created: Date(timeIntervalSince1970: 1_700_000_000 + createdOffset))
     }
 
     /// Reference implementation matching the previous `order.firstIndex(of:)` comparator.
-    private func baselineSortNotes(_ notes: inout [Note], order: [String]) {
+    private func baselineSortNotes(_ notes: inout [NoteTab], order: [String]) {
         notes.sort { a, b in
             let ia = order.firstIndex(of: a.id) ?? .max
             let ib = order.firstIndex(of: b.id) ?? .max
@@ -100,7 +100,7 @@ final class NoteStoreSortTests: XCTestCase {
     }
 
     func testEmptyNotesRemainsEmpty() {
-        var notes: [Note] = []
+        var notes: [NoteTab] = []
         NoteStore.sortNotes(&notes, order: ["stale-1", "stale-2"])
         XCTAssertTrue(notes.isEmpty)
     }
@@ -136,7 +136,7 @@ final class NoteStoreSortTests: XCTestCase {
     private func runBenchmark(noteCount: Int) {
         // Build notes in reverse of the saved order, with some stale IDs and unordered notes.
         let orderedCount = (noteCount * 4) / 5
-        let baseNotes: [Note] = (0..<noteCount).map { i in
+        let baseNotes: [NoteTab] = (0..<noteCount).map { i in
             makeNote("note-\(i)", createdOffset: TimeInterval(noteCount - i))
         }
         let order: [String] = (0..<orderedCount).reversed().map { "note-\($0)" } + ["stale-1", "stale-2"]

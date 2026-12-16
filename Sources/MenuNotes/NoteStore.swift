@@ -1,29 +1,115 @@
 import AppKit
+import Combine
 import Darwin
 import ServiceManagement
 
-struct Note: Identifiable, Equatable, Sendable {
+/// Lightweight tab metadata published to SwiftUI.
+struct NoteTab: Identifiable, Equatable, Sendable {
     let id: String
-    var text: String
+    var title: String
     var created: Date
+}
 
+enum Note {
     private static let prefixPattern = try! NSRegularExpression(
         pattern: #"^[\s#>*+•-]*(\d+[.)]\s*)?(\[[ xX]\]\s*)?"#
     )
 
     /// First non-empty line, stripped of Markdown markers.
-    var title: String {
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            let line = String(raw)
-            let ns = line as NSString
-            let match = Note.prefixPattern.firstMatch(in: line, range: NSRange(location: 0, length: ns.length))
-            let stripped = ns.substring(from: match?.range.length ?? 0).trimmingCharacters(in: .whitespaces)
-            if !stripped.isEmpty { return String(stripped.prefix(28)) }
+    /// Scans line by line without splitting the full document.
+    static func title(from text: String) -> String {
+        var lineStart = text.startIndex
+        let end = text.endIndex
+
+        while lineStart < end {
+            let lineEnd = text[lineStart..<end].firstIndex(of: "\n") ?? end
+            if lineStart < lineEnd {
+                let line = String(text[lineStart..<lineEnd])
+                let ns = line as NSString
+                let match = prefixPattern.firstMatch(in: line, range: NSRange(location: 0, length: ns.length))
+                let stripped = ns.substring(from: match?.range.length ?? 0)
+                    .trimmingCharacters(in: .whitespaces)
+                if !stripped.isEmpty {
+                    return String(stripped.prefix(28))
+                }
+            }
+            guard lineEnd < end else { break }
+            lineStart = text.index(after: lineEnd)
         }
         return "Untitled"
     }
 
-    var isBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    static func isBlank(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy { CharacterSet.whitespacesAndNewlines.contains($0) }
+    }
+}
+
+/// Lightweight observable state isolated to FooterView so stats and save-indicator
+/// updates never invalidate ContentView or the tab bar.
+@MainActor
+final class FooterState: ObservableObject {
+    @Published private(set) var wordCount: Int = 0
+    @Published private(set) var charCount: Int = 0
+    @Published private(set) var isSaving: Bool = false
+
+    private var statsWork: DispatchWorkItem?
+    private let statsDelay: TimeInterval
+
+    init(statsDelay: TimeInterval = 0.12) {
+        self.statsDelay = statsDelay
+    }
+
+    var statsText: String {
+        "\(wordCount) \(wordCount == 1 ? "word" : "words") · \(charCount) chars"
+    }
+
+    /// Zero-allocation streaming word and character counter.
+    /// Matches `text.split { $0.isWhitespace || $0.isNewline }.count` and `text.count`.
+    nonisolated static func countStats(in text: String) -> (words: Int, chars: Int) {
+        var words = 0
+        var chars = 0
+        var inWord = false
+
+        for ch in text {
+            chars += 1
+            if ch.isWhitespace || ch.isNewline {
+                inWord = false
+            } else if !inWord {
+                words += 1
+                inWord = true
+            }
+        }
+        return (words, chars)
+    }
+
+    func updateStatsImmediately(for text: String) {
+        statsWork?.cancel()
+        statsWork = nil
+        applyStats(for: text)
+    }
+
+    func scheduleStatsUpdate(textProvider: @escaping () -> String) {
+        statsWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.statsWork = nil
+            self.applyStats(for: textProvider())
+        }
+        statsWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + statsDelay, execute: work)
+    }
+
+    func setSaving(_ saving: Bool) {
+        if isSaving != saving {
+            isSaving = saving
+        }
+    }
+
+    private func applyStats(for text: String) {
+        let (words, chars) = Self.countStats(in: text)
+        if wordCount != words { wordCount = words }
+        if charCount != chars { charCount = chars }
+    }
 }
 
 /// Keeps notes as plain `.md` files in the app's sandboxed Application Support
@@ -38,15 +124,20 @@ final class NoteStore: ObservableObject {
     }
 
     private struct ReloadResult: Sendable {
-        let notes: [Note]
+        let tabs: [NoteTab]
+        let bodies: [String: String]
         let signatures: [String: FileSignature]
     }
 
-    @Published private(set) var notes: [Note] = []
+    @Published private(set) var tabs: [NoteTab] = []
     @Published private(set) var selectedID: String = ""
-    @Published private(set) var isSaving = false
+    @Published private(set) var externalRevision: Int = 0
 
+    let footer: FooterState
     let folder: URL
+
+    private var bodies: [String: String] = [:]
+    private var indexByID: [String: Int] = [:]
     private var pendingSaves: [String: DispatchWorkItem] = [:]
     private var fileSignatures: [String: FileSignature] = [:]
     private var reloadGeneration: UInt64 = 0
@@ -67,13 +158,16 @@ final class NoteStore: ObservableObject {
 
     init(
         folder: URL? = nil,
-        saveDelay: TimeInterval = 0.4,
         defaults: UserDefaults = .standard,
+        saveDelay: TimeInterval = 0.4,
+        statsDelay: TimeInterval = 0.12,
         fileReader: @escaping @Sendable (URL) -> String? = { NoteStore.readRegularUTF8File(at: $0, maxSize: NoteStore.maxNoteFileSize) }
     ) {
-        self.saveDelay = saveDelay
         self.defaults = defaults
+        self.saveDelay = saveDelay
+        self.footer = FooterState(statsDelay: statsDelay)
         self.fileReader = fileReader
+
         if let folder {
             self.folder = folder
         } else {
@@ -83,57 +177,73 @@ final class NoteStore: ObservableObject {
         try? fm.createDirectory(at: self.folder, withIntermediateDirectories: true)
 
         load()
-        if notes.isEmpty {
+        if tabs.isEmpty {
             let first = !defaults.bool(forKey: Keys.launched)
             createNote(text: first ? Note.welcome : "")
             defaults.set(true, forKey: Keys.launched)
         }
         let saved = defaults.string(forKey: Keys.selected) ?? ""
-        selectedID = notes.contains { $0.id == saved } ? saved : notes[0].id
+        selectedID = indexByID[saved] != nil ? saved : tabs[0].id
+        footer.updateStatsImmediately(for: text(for: selectedID))
     }
 
-    var selected: Note? { notes.first { $0.id == selectedID } }
+    var selected: NoteTab? {
+        guard let i = indexByID[selectedID], tabs.indices.contains(i) else { return nil }
+        return tabs[i]
+    }
+
+    var isSaving: Bool { footer.isSaving }
 
     // MARK: Editing
 
     func text(for id: String) -> String {
-        notes.first { $0.id == id }?.text ?? ""
+        bodies[id] ?? ""
     }
 
     func update(_ id: String, text: String) {
-        guard let i = notes.firstIndex(where: { $0.id == id }), notes[i].text != text else { return }
+        guard let i = indexByID[id] else { return }
         invalidateReloads()
-        notes[i].text = text
+        bodies[id] = text
+        let newTitle = Note.title(from: text)
+        if tabs[i].title != newTitle {
+            tabs[i].title = newTitle
+        }
+        if id == selectedID {
+            footer.scheduleStatsUpdate { [weak self] in
+                self?.bodies[id] ?? ""
+            }
+        }
         scheduleSave(id)
     }
 
     func newNote() {
         // Don't pile up blank tabs: reuse the current one if it's empty.
-        if let current = selected, current.isBlank { return }
+        if let current = selected, Note.isBlank(text(for: current.id)) { return }
         createNote(text: "")
     }
 
     func select(_ id: String) {
-        guard id != selectedID, notes.contains(where: { $0.id == id }) else { return }
+        guard id != selectedID, indexByID[id] != nil else { return }
         let previous = selectedID
         selectedID = id
         defaults.set(id, forKey: Keys.selected)
         discardIfBlank(previous)
+        footer.updateStatsImmediately(for: text(for: selectedID))
     }
 
     func select(index: Int) {
-        guard notes.indices.contains(index) else { return }
-        select(notes[index].id)
+        guard tabs.indices.contains(index) else { return }
+        select(tabs[index].id)
     }
 
     func selectAdjacent(_ offset: Int) {
-        guard let i = notes.firstIndex(where: { $0.id == selectedID }), notes.count > 1 else { return }
-        select(notes[(i + offset + notes.count) % notes.count].id)
+        guard let i = indexByID[selectedID], tabs.count > 1 else { return }
+        select(tabs[(i + offset + tabs.count) % tabs.count].id)
     }
 
     /// Moves the note's file to the Trash so it can be recovered.
     func delete(_ id: String) {
-        guard let i = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = indexByID[id] else { return }
         invalidateReloads()
         cancelSave(id)
         fileSignatures.removeValue(forKey: id)
@@ -147,13 +257,16 @@ final class NoteStore: ObservableObject {
                 try? FileManager.default.trashItem(at: targetURL, resultingItemURL: nil)
             }
         }
-        notes.remove(at: i)
+        tabs.remove(at: i)
+        bodies.removeValue(forKey: id)
+        rebuildIndex()
         saveOrder()
-        if notes.isEmpty {
+        if tabs.isEmpty {
             createNote(text: "")
         } else if selectedID == id {
-            selectedID = notes[min(i, notes.count - 1)].id
+            selectedID = tabs[min(i, tabs.count - 1)].id
             defaults.set(selectedID, forKey: Keys.selected)
+            footer.updateStatsImmediately(for: text(for: selectedID))
         }
     }
 
@@ -201,11 +314,11 @@ final class NoteStore: ObservableObject {
     /// Picks up files that were added or edited outside the app without blocking the main thread.
     func reloadFromDisk() {
         guard pendingSaves.isEmpty, inFlightOperations == 0 else { return }
-
         invalidateReloads()
         let generation = reloadGeneration
         let folder = self.folder
-        let cachedNotes = Dictionary(notes.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let cachedTabs = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let cachedBodies = bodies
         let cachedSignatures = fileSignatures
         let order = defaults.stringArray(forKey: Keys.order) ?? []
         let fileReader = self.fileReader
@@ -213,7 +326,8 @@ final class NoteStore: ObservableObject {
         reloadTask = Task.detached(priority: .userInitiated) { [weak self] in
             let result = Self.scanDisk(
                 folder: folder,
-                cachedNotes: cachedNotes,
+                cachedTabs: cachedTabs,
+                cachedBodies: cachedBodies,
                 cachedSignatures: cachedSignatures,
                 order: order,
                 fileReader: fileReader
@@ -227,15 +341,24 @@ final class NoteStore: ObservableObject {
         guard generation == reloadGeneration, pendingSaves.isEmpty, inFlightOperations == 0 else { return }
         reloadTask = nil
 
-        guard !result.notes.isEmpty else { return }
+        guard !result.tabs.isEmpty else { return }
 
         fileSignatures = result.signatures
-        if notes != result.notes {
-            notes = result.notes
+
+        let tabsChanged = result.tabs != tabs
+        let bodiesChanged = result.bodies != bodies
+        guard tabsChanged || bodiesChanged else { return }
+
+        bodies = result.bodies
+        if tabsChanged {
+            tabs = result.tabs
+            rebuildIndex()
         }
-        if !notes.contains(where: { $0.id == selectedID }) {
-            selectedID = notes[0].id
+        if indexByID[selectedID] == nil {
+            selectedID = tabs[0].id
         }
+        externalRevision &+= 1
+        footer.updateStatsImmediately(for: text(for: selectedID))
     }
 
     private func invalidateReloads() {
@@ -248,15 +371,16 @@ final class NoteStore: ObservableObject {
         let order = defaults.stringArray(forKey: Keys.order) ?? []
         let result = Self.scanDisk(
             folder: folder,
-            cachedNotes: [:],
+            cachedTabs: [:],
+            cachedBodies: [:],
             cachedSignatures: [:],
             order: order,
             fileReader: fileReader
         )
         fileSignatures = result.signatures
-        if notes != result.notes {
-            notes = result.notes
-        }
+        tabs = result.tabs
+        bodies = result.bodies
+        rebuildIndex()
     }
 
     private nonisolated static func fileSignature(for url: URL) -> FileSignature? {
@@ -279,7 +403,8 @@ final class NoteStore: ObservableObject {
 
     private nonisolated static func scanDisk(
         folder: URL,
-        cachedNotes: [String: Note],
+        cachedTabs: [String: NoteTab],
+        cachedBodies: [String: String],
         cachedSignatures: [String: FileSignature],
         order: [String],
         fileReader: @Sendable (URL) -> String?
@@ -299,11 +424,12 @@ final class NoteStore: ObservableObject {
             options: [.skipsHiddenFiles]
         )) ?? []
 
-        var loaded: [Note] = []
+        var loadedTabs: [NoteTab] = []
+        var loadedBodies: [String: String] = [:]
         var signatures: [String: FileSignature] = [:]
 
         for url in urls where url.pathExtension.lowercased() == "md" {
-            if Task.isCancelled { return ReloadResult(notes: [], signatures: [:]) }
+            if Task.isCancelled { return ReloadResult(tabs: [], bodies: [:], signatures: [:]) }
 
             let id = url.deletingPathExtension().lastPathComponent
             guard isValidNoteID(id) else { continue }
@@ -326,24 +452,27 @@ final class NoteStore: ObservableObject {
             if let signature,
                let cachedSig = cachedSignatures[id],
                cachedSig == signature,
-               let cachedNote = cachedNotes[id] {
-                loaded.append(cachedNote)
+               let cachedTab = cachedTabs[id],
+               let cachedBody = cachedBodies[id] {
+                loadedTabs.append(cachedTab)
+                loadedBodies[id] = cachedBody
                 signatures[id] = signature
                 continue
             }
 
             guard let text = fileReader(url) else { continue }
             let created = values.creationDate ?? .distantPast
-            loaded.append(Note(id: id, text: text, created: created))
+            loadedTabs.append(NoteTab(id: id, title: Note.title(from: text), created: created))
+            loadedBodies[id] = text
             if let signature {
                 signatures[id] = signature
             }
         }
-        Self.sortNotes(&loaded, order: order)
-        return ReloadResult(notes: loaded, signatures: signatures)
+        Self.sortNotes(&loadedTabs, order: order)
+        return ReloadResult(tabs: loadedTabs, bodies: loadedBodies, signatures: signatures)
     }
 
-    nonisolated static func sortNotes(_ notes: inout [Note], order: [String]) {
+    nonisolated static func sortNotes(_ notes: inout [NoteTab], order: [String]) {
         let orderIndex = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         notes.sort { a, b in
             let ia = orderIndex[a.id] ?? .max
@@ -352,20 +481,34 @@ final class NoteStore: ObservableObject {
         }
     }
 
+    private func rebuildIndex() {
+        var map: [String: Int] = Dictionary(minimumCapacity: tabs.count)
+        for (i, tab) in tabs.enumerated() {
+            map[tab.id] = i
+        }
+        indexByID = map
+    }
+
     private func createNote(text: String) {
         invalidateReloads()
-        let note = Note(id: Self.makeID(), text: text, created: Date())
-        notes.append(note)
-        write(note.id)
+        let id = Self.makeID()
+        let tab = NoteTab(id: id, title: Note.title(from: text), created: Date())
+        bodies[id] = text
+        tabs.append(tab)
+        indexByID[id] = tabs.count - 1
+        write(id)
         saveOrder()
         let previous = selectedID
-        selectedID = note.id
-        defaults.set(note.id, forKey: Keys.selected)
+        selectedID = id
+        defaults.set(id, forKey: Keys.selected)
         discardIfBlank(previous)
+        footer.updateStatsImmediately(for: text)
     }
 
     private func discardIfBlank(_ id: String) {
-        guard notes.count > 1, let i = notes.firstIndex(where: { $0.id == id }), notes[i].isBlank else { return }
+        guard tabs.count > 1,
+              let i = indexByID[id],
+              Note.isBlank(bodies[id] ?? "") else { return }
         invalidateReloads()
         cancelSave(id)
         fileSignatures.removeValue(forKey: id)
@@ -379,7 +522,9 @@ final class NoteStore: ObservableObject {
                 try? FileManager.default.removeItem(at: targetURL)
             }
         }
-        notes.remove(at: i)
+        tabs.remove(at: i)
+        bodies.removeValue(forKey: id)
+        rebuildIndex()
         saveOrder()
     }
 
@@ -405,8 +550,7 @@ final class NoteStore: ObservableObject {
     }
 
     private func write(_ id: String) {
-        guard let note = notes.first(where: { $0.id == id }), Self.isValidNoteID(id) else { return }
-        let text = note.text
+        guard let text = bodies[id], Self.isValidNoteID(id) else { return }
         let folderURL = folder
         enqueueDiskOperation(
             isWrite: true,
@@ -425,10 +569,9 @@ final class NoteStore: ObservableObject {
             },
             completion: { [weak self] signature in
                 guard let self else { return }
-                if let signature,
-                   self.notes.first(where: { $0.id == id })?.text == text {
+                if let signature, self.bodies[id] == text {
                     self.fileSignatures[id] = signature
-                } else if self.notes.first(where: { $0.id == id }) == nil || signature == nil {
+                } else if self.bodies[id] == nil || signature == nil {
                     self.fileSignatures.removeValue(forKey: id)
                 }
             }
@@ -470,11 +613,11 @@ final class NoteStore: ObservableObject {
     }
 
     private func updateIsSaving() {
-        isSaving = !pendingSaves.isEmpty || inFlightWrites > 0
+        footer.setSaving(!pendingSaves.isEmpty || inFlightWrites > 0)
     }
 
     private func saveOrder() {
-        defaults.set(notes.map(\.id), forKey: Keys.order)
+        defaults.set(tabs.map(\.id), forKey: Keys.order)
     }
 
     nonisolated static let maxNoteFileSize = 10 * 1024 * 1024

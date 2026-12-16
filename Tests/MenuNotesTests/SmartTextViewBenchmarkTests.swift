@@ -121,10 +121,12 @@ final class SmartTextViewBenchmarkTests: XCTestCase {
         var optimizedTV: SmartTextView!
         let afterInitialMs = measureMainThreadMs {
             let editor = EditorView(
-                text: .constant(largeNote),
                 noteID: "bench",
+                externalRevision: 0,
                 fontSize: 14,
                 monospaced: false,
+                textForNote: { _ in largeNote },
+                onTextChange: { _ in },
                 onEscape: {}
             )
             let scroll = editor.makeScrollView(coordinator: editor.makeCoordinator())
@@ -186,10 +188,12 @@ final class SmartTextViewBenchmarkTests: XCTestCase {
     func testPerformanceApplyAppearance() {
         let largeNote = makeLargeMarkdownNote(sections: 100)
         let editor = EditorView(
-            text: .constant(largeNote),
             noteID: "perf-appearance",
+            externalRevision: 0,
             fontSize: 14,
             monospaced: false,
+            textForNote: { _ in largeNote },
+            onTextChange: { _ in },
             onEscape: {}
         )
         let scroll = editor.makeScrollView(coordinator: editor.makeCoordinator())
@@ -206,10 +210,12 @@ final class SmartTextViewBenchmarkTests: XCTestCase {
     func testPerformanceRapidEdits() {
         let largeNote = makeLargeMarkdownNote(sections: 100)
         let editor = EditorView(
-            text: .constant(largeNote),
             noteID: "perf-edits",
+            externalRevision: 0,
             fontSize: 14,
             monospaced: false,
+            textForNote: { _ in largeNote },
+            onTextChange: { _ in },
             onEscape: {}
         )
         let scroll = editor.makeScrollView(coordinator: editor.makeCoordinator())
