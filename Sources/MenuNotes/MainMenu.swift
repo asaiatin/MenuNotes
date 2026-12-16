@@ -77,15 +77,53 @@ enum MainMenu {
 enum Settings {
     static let fontSizeKey = "fontSize"
     static let monospacedKey = "monospaced"
-    static let defaultFontSize = 14.0
+    static let popoverWidthKey = "popoverWidth"
+    static let popoverHeightKey = "popoverHeight"
 
-    static func adjustFontSize(_ delta: Double) {
-        let current = UserDefaults.standard.object(forKey: fontSizeKey) as? Double ?? defaultFontSize
-        UserDefaults.standard.set(min(28, max(10, current + delta)), forKey: fontSizeKey)
+    static let defaultFontSize = 14.0
+    static let minFontSize = 10.0
+    static let maxFontSize = 36.0
+
+    static let defaultPopoverSize = NSSize(width: 400, height: 480)
+    static let minPopoverSize = NSSize(width: 320, height: 360)
+
+    static func clampedFontSize(_ size: Double) -> Double {
+        let value = size.isFinite ? size : defaultFontSize
+        return min(maxFontSize, max(minFontSize, value))
     }
 
-    static func resetFontSize() {
-        UserDefaults.standard.set(defaultFontSize, forKey: fontSizeKey)
+    static func adjustFontSize(_ delta: Double, defaults: UserDefaults = .standard) {
+        let current = defaults.object(forKey: fontSizeKey) as? Double ?? defaultFontSize
+        defaults.set(clampedFontSize(current + delta), forKey: fontSizeKey)
+    }
+
+    static func resetFontSize(defaults: UserDefaults = .standard) {
+        defaults.set(defaultFontSize, forKey: fontSizeKey)
+    }
+
+    static func clampedPopoverSize(_ size: NSSize, within visibleFrame: NSRect? = nil) -> NSSize {
+        let rawWidth = size.width.isFinite ? size.width : defaultPopoverSize.width
+        let rawHeight = size.height.isFinite ? size.height : defaultPopoverSize.height
+        let maxWidth = visibleFrame.map { max(minPopoverSize.width, floor($0.width)) } ?? .greatestFiniteMagnitude
+        let maxHeight = visibleFrame.map { max(minPopoverSize.height, floor($0.height)) } ?? .greatestFiniteMagnitude
+        return NSSize(
+            width: min(maxWidth, max(minPopoverSize.width, rawWidth)),
+            height: min(maxHeight, max(minPopoverSize.height, rawHeight))
+        )
+    }
+
+    static func savedPopoverSize(within visibleFrame: NSRect? = nil, defaults: UserDefaults = .standard) -> NSSize {
+        let width = defaults.object(forKey: popoverWidthKey) as? Double ?? Double(defaultPopoverSize.width)
+        let height = defaults.object(forKey: popoverHeightKey) as? Double ?? Double(defaultPopoverSize.height)
+        return clampedPopoverSize(NSSize(width: CGFloat(width), height: CGFloat(height)), within: visibleFrame)
+    }
+
+    @discardableResult
+    static func savePopoverSize(_ size: NSSize, within visibleFrame: NSRect? = nil, defaults: UserDefaults = .standard) -> NSSize {
+        let clamped = clampedPopoverSize(size, within: visibleFrame)
+        defaults.set(Double(clamped.width), forKey: popoverWidthKey)
+        defaults.set(Double(clamped.height), forKey: popoverHeightKey)
+        return clamped
     }
 
     static func toggleMonospaced() {

@@ -19,7 +19,9 @@ enum MenuNotesApp {
 final class UIState: ObservableObject {
     @Published var pinned = false { didSet { onPinChange?(pinned) } }
     @Published var launchAtLogin = LoginItem.isEnabled
+    var popoverSize: NSSize = Settings.defaultPopoverSize
     var onPinChange: ((Bool) -> Void)?
+    var onResize: ((NSSize) -> Void)?
     var close: () -> Void = {}
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -52,10 +54,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
+        let initialSize = Settings.savedPopoverSize(within: activeVisibleFrame)
         popover.behavior = .transient
         syncPopoverAnimation()
         popover.delegate = self
-        popover.contentSize = NSSize(width: ContentView.size.width, height: ContentView.size.height)
+        popover.contentSize = initialSize
+        ui.popoverSize = initialSize
         popover.contentViewController = NSHostingController(
             rootView: ContentView().environmentObject(store).environmentObject(ui)
         )
@@ -63,6 +67,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         ui.close = { [weak self] in self?.closePopover() }
         ui.onPinChange = { [weak self] pinned in
             self?.popover.behavior = pinned ? .applicationDefined : .transient
+        }
+        ui.onResize = { [weak self] size in
+            self?.applyPopoverSize(size, persist: true)
         }
 
         // ⌥⌘N toggles the popover from anywhere.
@@ -89,6 +96,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.isShown ? closePopover() : showPopover()
     }
 
+    private var activeVisibleFrame: NSRect? {
+        (popover.contentViewController?.view.window?.screen
+            ?? statusItem?.button?.window?.screen
+            ?? NSScreen.main)?.visibleFrame
+    }
+
+    private func applyPopoverSize(_ size: NSSize, persist: Bool) {
+        let clamped = persist
+            ? Settings.savePopoverSize(size, within: activeVisibleFrame)
+            : Settings.clampedPopoverSize(size, within: activeVisibleFrame)
+        popover.contentSize = clamped
+        ui.popoverSize = clamped
+    }
+
     private func syncPopoverAnimation() {
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
@@ -96,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func showPopover() {
         guard let button = statusItem.button else { return }
         syncPopoverAnimation()
+        applyPopoverSize(Settings.savedPopoverSize(within: activeVisibleFrame), persist: false)
         ui.launchAtLogin = LoginItem.isEnabled
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
