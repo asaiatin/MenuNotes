@@ -7,7 +7,6 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(Settings.fontSizeKey) private var fontSize = Settings.defaultFontSize
     @AppStorage(Settings.monospacedKey) private var monospaced = false
-    @State private var launchAtLogin = LoginItem.isEnabled
     @State private var announcementWork: DispatchWorkItem?
     @State private var isFooterVisible = false
     @ScaledMetric(relativeTo: .callout) private var headerMinHeight: CGFloat = 40
@@ -55,6 +54,7 @@ struct ContentView: View {
                         }
                     }
                     .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .onChange(of: store.selectedID) { id in
@@ -79,7 +79,7 @@ struct ContentView: View {
             IconButton(
                 symbol: ui.pinned ? "pin.fill" : "pin",
                 label: "Pin popover",
-                help: ui.pinned ? "Unpin (closes when you click away)" : "Pin (stay open)",
+                help: ui.pinned ? "Unpin (⇧⌘P) — closes when you click away" : "Pin (⇧⌘P) — stay open",
                 isToggled: ui.pinned
             ) {
                 ui.pinned.toggle()
@@ -95,21 +95,21 @@ struct ContentView: View {
     private var optionsMenu: some View {
         Menu {
             if let note = store.selected {
-                Button("Copy Note") { store.copyToClipboard(note.id) }
-                Button("Show in Finder") { store.revealInFinder() }
-                Button("Delete Note") { store.delete(note.id) }
+                Button("Copy Note (⇧⌘C)") { store.copyToClipboard(note.id) }
+                Button("Show in Finder (⇧⌘R)") { store.revealInFinder() }
+                Button("Delete Note (⌘⌫)") { store.delete(note.id) }
                 Divider()
             }
-            Toggle("Monospaced Font", isOn: $monospaced)
-            Button("Bigger Text") { Settings.adjustFontSize(+1) }
-            Button("Smaller Text") { Settings.adjustFontSize(-1) }
+            Toggle("Monospaced Font (⇧⌘M)", isOn: $monospaced)
+            Button("Bigger Text (⌘+)") { Settings.adjustFontSize(+1) }
+            Button("Smaller Text (⌘−)") { Settings.adjustFontSize(-1) }
             Divider()
-            Toggle("Launch at Login", isOn: Binding(
-                get: { launchAtLogin },
-                set: { LoginItem.set($0); launchAtLogin = LoginItem.isEnabled }
+            Toggle("Launch at Login (⇧⌘L)", isOn: Binding(
+                get: { ui.launchAtLogin },
+                set: { ui.setLaunchAtLogin($0) }
             ))
             Divider()
-            Button("Quit MenuNotes") { NSApp.terminate(nil) }
+            Button("Quit MenuNotes (⌘Q)") { NSApp.terminate(nil) }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.callout.weight(.medium))
@@ -118,6 +118,7 @@ struct ContentView: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .frame(minWidth: iconButtonSize, minHeight: iconButtonSize)
+        .focusRing(RoundedRectangle(cornerRadius: 6))
         .help("More")
         .accessibilityLabel("More options")
         .accessibilityHint("Shows note, display, and app options")
@@ -223,7 +224,8 @@ private struct TabPill: View {
                 )
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AccessibleButtonStyle())
+        .focusRing(Capsule())
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Delete Note", action: delete)
@@ -258,7 +260,8 @@ private struct IconButton: View {
                 .contentShape(Rectangle())
                 .accessibilityHidden(true)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AccessibleButtonStyle())
+        .focusRing(RoundedRectangle(cornerRadius: 6))
         .onHover { hovering = $0 }
         .help(help)
         .accessibilityLabel(label)
@@ -338,5 +341,34 @@ private struct ResizeHandle: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Resize popover")
         .accessibilityHint("Drag to resize the popover")
+    }
+}
+
+private struct AccessibleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+private struct FocusRingModifier<S: InsettableShape>: ViewModifier {
+    let shape: S
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($isFocused)
+            .overlay(
+                shape
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .opacity(isFocused ? 1 : 0)
+                    .allowsHitTesting(false)
+            )
+    }
+}
+
+private extension View {
+    func focusRing<S: InsettableShape>(_ shape: S) -> some View {
+        modifier(FocusRingModifier(shape: shape))
     }
 }

@@ -4,7 +4,7 @@ import AppKit
 /// equivalents (⌘C, ⌘V, ⌘Z, ⌘N…) through it, so we build one.
 @MainActor
 enum MainMenu {
-    static func build(store: NoteStore, closePopover: @escaping () -> Void) -> NSMenu {
+    static func build(store: NoteStore, ui: UIState, closePopover: @escaping () -> Void) -> NSMenu {
         let main = NSMenu()
 
         // App
@@ -42,10 +42,22 @@ enum MainMenu {
             notes.addItem(ActionMenuItem("Note \(i)", key: "\(i)") { store.select(index: i - 1); focusEditor() })
         }
         notes.addItem(.separator())
+        notes.addItem(ActionMenuItem("Pin Window", key: "p", modifiers: [.command, .shift]) { ui.pinned.toggle() })
+        notes.addItem(ActionMenuItem("Copy Note", key: "c", modifiers: [.command, .shift]) {
+            if let note = store.selected { store.copyToClipboard(note.id) }
+        })
+        notes.addItem(ActionMenuItem("Show in Finder", key: "r", modifiers: [.command, .shift]) { store.revealInFinder() })
+        notes.addItem(ActionMenuItem("Delete Note", key: String(UnicodeScalar(NSBackspaceCharacter)!)) {
+            if let note = store.selected { store.delete(note.id) }
+        })
+        notes.addItem(.separator())
+        notes.addItem(ActionMenuItem("Monospaced Font", key: "m", modifiers: [.command, .shift]) { Settings.toggleMonospaced() })
         notes.addItem(ActionMenuItem("Bigger Text", key: "=") { Settings.adjustFontSize(+1) })
         notes.addItem(ActionMenuItem("Bigger Text", key: "+") { Settings.adjustFontSize(+1) })
         notes.addItem(ActionMenuItem("Smaller Text", key: "-") { Settings.adjustFontSize(-1) })
         notes.addItem(ActionMenuItem("Default Text Size", key: "0") { Settings.resetFontSize() })
+        notes.addItem(.separator())
+        notes.addItem(ActionMenuItem("Launch at Login", key: "l", modifiers: [.command, .shift]) { ui.toggleLaunchAtLogin() })
         add(notes, to: main)
 
         return main
@@ -112,5 +124,10 @@ enum Settings {
         defaults.set(Double(clamped.width), forKey: popoverWidthKey)
         defaults.set(Double(clamped.height), forKey: popoverHeightKey)
         return clamped
+    }
+
+    static func toggleMonospaced() {
+        let current = UserDefaults.standard.bool(forKey: monospacedKey)
+        UserDefaults.standard.set(!current, forKey: monospacedKey)
     }
 }
