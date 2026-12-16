@@ -14,6 +14,10 @@ struct EditorView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
+        makeScrollView(coordinator: context.coordinator)
+    }
+
+    func makeScrollView(coordinator: Coordinator) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
@@ -34,19 +38,23 @@ struct EditorView: NSViewRepresentable {
         tv.monospaced = monospaced
         tv.onEscape = onEscape
         tv.configure()
-        tv.delegate = context.coordinator
-        tv.string = initialText
+        tv.delegate = coordinator
         tv.applyAppearance()
+        tv.string = initialText
         tv.setSelectedRange(NSRange(location: (initialText as NSString).length, length: 0))
 
-        context.coordinator.noteID = noteID
-        context.coordinator.externalRevision = externalRevision
+        coordinator.noteID = noteID
+        coordinator.externalRevision = externalRevision
         scroll.documentView = tv
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.parent = self
+        updateScrollView(scroll, coordinator: context.coordinator)
+    }
+
+    func updateScrollView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        coordinator.parent = self
         guard let tv = scroll.documentView as? SmartTextView else { return }
         tv.onEscape = onEscape
 
@@ -56,24 +64,28 @@ struct EditorView: NSViewRepresentable {
             tv.applyAppearance()
         }
 
-        if context.coordinator.noteID != noteID {
+        if coordinator.noteID != noteID {
             // Switched notes: load fresh text, reset undo, put cursor at the end.
             let text = textForNote(noteID)
-            context.coordinator.noteID = noteID
-            context.coordinator.externalRevision = externalRevision
+            coordinator.noteID = noteID
+            coordinator.externalRevision = externalRevision
+            tv.invalidateLinkDetection()
             tv.string = text
+            tv.refreshCheckboxAccessibilityElements(resetExisting: true)
             tv.undoManager?.removeAllActions()
             let end = NSRange(location: (text as NSString).length, length: 0)
             tv.setSelectedRange(end)
             tv.scrollRangeToVisible(end)
             tv.focus()
-        } else if context.coordinator.externalRevision != externalRevision {
+        } else if coordinator.externalRevision != externalRevision {
             // Changed on disk while not being edited.
             let text = textForNote(noteID)
-            context.coordinator.externalRevision = externalRevision
+            coordinator.externalRevision = externalRevision
             if tv.string != text {
                 let sel = tv.selectedRange()
+                tv.invalidateLinkDetection()
                 tv.string = text
+                tv.refreshCheckboxAccessibilityElements(resetExisting: true)
                 tv.undoManager?.removeAllActions()
                 tv.setSelectedRange(NSRange(location: min(sel.location, (text as NSString).length), length: 0))
             }

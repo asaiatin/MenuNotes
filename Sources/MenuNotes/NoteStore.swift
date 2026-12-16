@@ -112,8 +112,9 @@ final class FooterState: ObservableObject {
     }
 }
 
-/// Keeps notes as plain `.md` files in
-/// ~/Library/Application Support/MenuNotes/Notes and saves them as you type.
+/// Keeps notes as plain `.md` files in the app's sandboxed Application Support
+/// container (`~/Library/Containers/<BUNDLE_ID>/Data/Library/Application Support/MenuNotes/Notes`)
+/// and saves them as you type.
 @MainActor
 final class NoteStore: ObservableObject {
     @Published private(set) var tabs: [NoteTab] = []
@@ -353,14 +354,18 @@ final class NoteStore: ObservableObject {
             loadedTabs.append(NoteTab(id: id, title: Note.title(from: text), created: created))
             loadedBodies[id] = text
         }
-
         let order = defaults.stringArray(forKey: Keys.order) ?? []
-        loadedTabs.sort { a, b in
-            let ia = order.firstIndex(of: a.id) ?? .max
-            let ib = order.firstIndex(of: b.id) ?? .max
+        Self.sortNotes(&loadedTabs, order: order)
+        return (loadedTabs, loadedBodies)
+    }
+
+    nonisolated static func sortNotes(_ notes: inout [NoteTab], order: [String]) {
+        let orderIndex = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        notes.sort { a, b in
+            let ia = orderIndex[a.id] ?? .max
+            let ib = orderIndex[b.id] ?? .max
             return ia != ib ? ia < ib : a.created < b.created
         }
-        return (loadedTabs, loadedBodies)
     }
 
     private func rebuildIndex() {
@@ -623,8 +628,12 @@ extension Note {
     - ⌥⌘N  show or hide from anywhere
     - ⌘N  new note, ⌘1–9 jump to a note
     - ⌘[ and ⌘]  previous and next note
+    - ⇧⌘P  pin or unpin window
+    - ⇧⌘C  copy note, ⇧⌘R  show in Finder, ⌘⌫  delete note
+    - ⇧⌘M  monospaced font, ⇧⌘L  launch at login
     - ⌘+ and ⌘−  text size
     - ⌘F  find, Esc  close
+    - ⌃Tab / ⌃⇧Tab  move focus out of editor to header controls
 
     Notes are plain Markdown files. Open ··· → Show in Finder to see them.
     """

@@ -18,8 +18,18 @@ enum MenuNotesApp {
 @MainActor
 final class UIState: ObservableObject {
     @Published var pinned = false { didSet { onPinChange?(pinned) } }
+    @Published var launchAtLogin = LoginItem.isEnabled
     var onPinChange: ((Bool) -> Void)?
     var close: () -> Void = {}
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        LoginItem.set(enabled)
+        launchAtLogin = LoginItem.isEnabled
+    }
+
+    func toggleLaunchAtLogin() {
+        setLaunchAtLogin(!launchAtLogin)
+    }
 }
 
 @MainActor
@@ -31,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var hotKey: HotKey?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.mainMenu = MainMenu.build(store: store, closePopover: { [weak self] in self?.closePopover() })
+        NSApp.mainMenu = MainMenu.build(store: store, ui: ui, closePopover: { [weak self] in self?.closePopover() })
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
@@ -43,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         popover.behavior = .transient
-        popover.animates = true
+        syncPopoverAnimation()
         popover.delegate = self
         popover.contentSize = NSSize(width: ContentView.size.width, height: ContentView.size.height)
         popover.contentViewController = NSHostingController(
@@ -79,9 +89,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.isShown ? closePopover() : showPopover()
     }
 
+    private func syncPopoverAnimation() {
+        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
     private func showPopover() {
         guard let button = statusItem.button else { return }
+        syncPopoverAnimation()
         store.reloadFromDisk()
+        ui.launchAtLogin = LoginItem.isEnabled
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
@@ -89,7 +105,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func closePopover() {
+        syncPopoverAnimation()
         popover.performClose(nil)
+    }
+
+    func popoverWillClose(_ notification: Notification) {
+        syncPopoverAnimation()
     }
 
     func popoverDidClose(_ notification: Notification) {
