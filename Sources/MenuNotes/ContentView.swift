@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ContentView: View {
@@ -8,9 +9,12 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(Settings.fontSizeKey) private var fontSize = Settings.defaultFontSize
     @AppStorage(Settings.monospacedKey) private var monospaced = false
     @State private var launchAtLogin = LoginItem.isEnabled
+    @State private var announcementWork: DispatchWorkItem?
+    @State private var isFooterVisible = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -53,17 +57,30 @@ struct ContentView: View {
                     .padding(.horizontal, 6)
                 }
                 .onChange(of: store.selectedID) { id in
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id) }
+                    if reduceMotion {
+                        proxy.scrollTo(id)
+                    } else {
+                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id) }
+                    }
                 }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Notes")
 
-            IconButton(symbol: "plus", help: "New Note (⌘N)") {
+            IconButton(
+                symbol: "plus",
+                label: "New Note",
+                help: "New Note (⌘N)"
+            ) {
                 store.newNote()
                 DispatchQueue.main.async { SmartTextView.active?.focus() }
             }
-            IconButton(symbol: ui.pinned ? "pin.fill" : "pin",
-                       help: ui.pinned ? "Unpin (closes when you click away)" : "Pin (stay open)",
-                       active: ui.pinned) {
+            IconButton(
+                symbol: ui.pinned ? "pin.fill" : "pin",
+                label: "Pin popover",
+                help: ui.pinned ? "Unpin (closes when you click away)" : "Pin (stay open)",
+                isToggled: ui.pinned
+            ) {
                 ui.pinned.toggle()
             }
             optionsMenu
@@ -100,6 +117,8 @@ struct ContentView: View {
         .fixedSize()
         .frame(width: 26, height: 26)
         .help("More")
+        .accessibilityLabel("More options")
+        .accessibilityHint("Shows note, display, and app options")
     }
 
     // MARK: Footer
@@ -114,9 +133,11 @@ struct ContentView: View {
                     .fill(store.isSaving ? Color.orange : Color.green)
                     .frame(width: 5, height: 5)
                     .opacity(colorSchemeContrast == .increased ? 1.0 : 0.8)
+                    .accessibilityHidden(true)
                 Text(store.isSaving ? "Saving" : "Saved")
             }
-            .animation(.easeInOut(duration: 0.2), value: store.isSaving)
+            .accessibilityElement(children: .combine)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.isSaving)
         }
         .font(.system(size: 11))
         .foregroundStyle(ThemeColors.color(
@@ -127,6 +148,42 @@ struct ContentView: View {
         ))
         .padding(.horizontal, 14)
         .frame(height: 28)
+        .onAppear { isFooterVisible = true }
+        .onDisappear {
+            isFooterVisible = false
+            cancelSaveAnnouncement()
+        }
+        .onChange(of: store.isSaving) { isSaving in
+            if isSaving {
+                cancelSaveAnnouncement()
+            } else {
+                scheduleSaveAnnouncement()
+            }
+        }
+    }
+
+    private func scheduleSaveAnnouncement() {
+        cancelSaveAnnouncement()
+        guard isFooterVisible else { return }
+        let work = DispatchWorkItem {
+            guard self.isFooterVisible, !self.store.isSaving else { return }
+            NSAccessibility.post(
+                element: NSApplication.shared,
+                notification: .announcementRequested,
+                userInfo: [
+                    .announcement: "Saved",
+                    .priority: NSAccessibilityPriorityLevel.low.rawValue
+                ]
+            )
+            self.announcementWork = nil
+        }
+        announcementWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func cancelSaveAnnouncement() {
+        announcementWork?.cancel()
+        announcementWork = nil
     }
 
     private var stats: String {
@@ -165,29 +222,66 @@ private struct TabPill: View {
         .contextMenu {
             Button("Delete Note", action: delete)
         }
+        .accessibilityLabel(title)
+        .accessibilitySelected(isSelected)
+        .accessibilityAction(named: "Delete Note", delete)
     }
 }
 
 private struct IconButton: View {
     let symbol: String
+    let label: String
     let help: String
-    var active = false
+    var hint: String? = nil
+    var isToggled: Bool? = nil
     let action: () -> Void
     @State private var hovering = false
+
+    private var isActive: Bool { isToggled ?? false }
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(active ? Color.accentColor : (hovering ? Color.primary : Color.secondary))
+                .foregroundStyle(isActive ? Color.accentColor : (hovering ? Color.primary : Color.secondary))
                 .frame(width: 26, height: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hovering ? 0.06 : 0))
                 )
                 .contentShape(Rectangle())
+                .accessibilityHidden(true)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(help)
+        .accessibilityLabel(label)
+        .accessibilityHint(hint ?? help)
+        .modifier(ToggleAccessibilityModifier(isToggled: isToggled))
+    }
+}
+
+private struct ToggleAccessibilityModifier: ViewModifier {
+    let isToggled: Bool?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let isToggled {
+            content
+                .accessibilityValue(isToggled ? "On" : "Off")
+                .accessibilitySelected(isToggled)
+        } else {
+            content
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func accessibilitySelected(_ isSelected: Bool) -> some View {
+        if isSelected {
+            accessibilityAddTraits(.isSelected)
+        } else {
+            accessibilityRemoveTraits(.isSelected)
+        }
     }
 }
