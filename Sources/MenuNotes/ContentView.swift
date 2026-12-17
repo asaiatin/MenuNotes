@@ -27,8 +27,10 @@ struct ContentView: View {
             }
             FooterView(
                 state: store.footer,
-                currentSize: { ui.popoverSize },
-                onResize: { ui.onResize?($0) }
+                popoverSize: ui.popoverSize,
+                onResize: { ui.onResize?($0) },
+                onStepResize: { ui.adjustPopoverSize(steps: $0) },
+                onResetSize: { ui.resetPopoverSize() }
             )
         }
         .frame(minWidth: Settings.minPopoverSize.width, minHeight: Settings.minPopoverSize.height)
@@ -103,6 +105,10 @@ struct ContentView: View {
             Button("Bigger Text (⌘+)") { Settings.adjustFontSize(+1) }
             Button("Smaller Text (⌘−)") { Settings.adjustFontSize(-1) }
             Divider()
+            Button("Larger Window (⌥⌘+)") { ui.adjustPopoverSize(steps: 1) }
+            Button("Smaller Window (⌥⌘−)") { ui.adjustPopoverSize(steps: -1) }
+            Button("Default Window Size (⌥⌘0)") { ui.resetPopoverSize() }
+            Divider()
             Toggle("Launch at Login (⇧⌘L)", isOn: Binding(
                 get: { ui.launchAtLogin },
                 set: { ui.setLaunchAtLogin($0) }
@@ -129,8 +135,10 @@ struct ContentView: View {
 
 private struct FooterView: View {
     @ObservedObject var state: FooterState
-    let currentSize: () -> NSSize
+    let popoverSize: NSSize
     let onResize: (NSSize) -> Void
+    let onStepResize: (CGFloat) -> Void
+    let onResetSize: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -140,6 +148,15 @@ private struct FooterView: View {
     @State private var isFooterVisible = false
     @ScaledMetric(relativeTo: .caption) private var footerMinHeight: CGFloat = 28
     @ScaledMetric(relativeTo: .caption) private var statusDotSize: CGFloat = 5
+
+    private var footerForeground: Color {
+        ThemeColors.color(
+            for: .footerMetadata,
+            colorScheme: colorScheme,
+            contrast: colorSchemeContrast,
+            reduceTransparency: reduceTransparency
+        )
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -157,18 +174,19 @@ private struct FooterView: View {
             .fixedSize()
             .accessibilityElement(children: .combine)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: state.isSaving)
-            ResizeHandle(currentSize: currentSize, onResize: onResize)
+            ResizeHandle(
+                popoverSize: popoverSize,
+                restColor: footerForeground,
+                onResize: onResize,
+                onStepResize: onStepResize,
+                onResetSize: onResetSize
+            )
         }
         .font(.caption)
-        .foregroundStyle(ThemeColors.color(
-            for: .footerMetadata,
-            colorScheme: colorScheme,
-            contrast: colorSchemeContrast,
-            reduceTransparency: reduceTransparency
-        ))
+        .foregroundStyle(footerForeground)
         .padding(.leading, 14)
         .padding(.trailing, 6)
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
         .frame(minHeight: footerMinHeight)
         .onAppear { isFooterVisible = true }
         .onDisappear {
@@ -307,34 +325,48 @@ private extension View {
 }
 
 private struct ResizeHandle: View {
-    let currentSize: () -> NSSize
+    let popoverSize: NSSize
+    let restColor: Color
     let onResize: (NSSize) -> Void
+    let onStepResize: (CGFloat) -> Void
+    let onResetSize: () -> Void
 
     @State private var hovering = false
     @State private var dragStartSize: NSSize?
     @State private var dragStartMouse: NSPoint?
-    @ScaledMetric(relativeTo: .caption) private var handleSize: CGFloat = 16
+    @ScaledMetric(relativeTo: .caption) private var handleSize: CGFloat = 24
+
+    private var isActive: Bool { hovering || dragStartSize != nil }
+
+    private var accessibilitySizeValue: String {
+        "\(Int(popoverSize.width.rounded())) by \(Int(popoverSize.height.rounded())) points"
+    }
 
     var body: some View {
         Path { path in
             let s = handleSize
-            path.move(to: CGPoint(x: s * 0.35, y: s * 0.85))
-            path.addLine(to: CGPoint(x: s * 0.85, y: s * 0.35))
-            path.move(to: CGPoint(x: s * 0.62, y: s * 0.85))
-            path.addLine(to: CGPoint(x: s * 0.85, y: s * 0.62))
+            path.move(to: CGPoint(x: s * 0.46, y: s * 0.83))
+            path.addLine(to: CGPoint(x: s * 0.83, y: s * 0.46))
+            path.move(to: CGPoint(x: s * 0.65, y: s * 0.83))
+            path.addLine(to: CGPoint(x: s * 0.83, y: s * 0.65))
         }
         .stroke(style: StrokeStyle(lineWidth: 1.25, lineCap: .round))
-        .foregroundStyle(.secondary)
-        .opacity(hovering || dragStartSize != nil ? 0.9 : 0.45)
+        .foregroundStyle(isActive ? Color.primary : restColor)
         .frame(width: handleSize, height: handleSize)
+        .background(
+            RoundedRectangle(cornerRadius: 4)
+                .fill(Color.primary.opacity(isActive ? 0.06 : 0))
+        )
         .contentShape(Rectangle())
+        .focusable(true)
+        .focusRing(RoundedRectangle(cornerRadius: 4))
         .onHover { hovering = $0 }
         .gesture(
             DragGesture(minimumDistance: 1)
                 .onChanged { _ in
                     let mouse = NSEvent.mouseLocation
                     if dragStartSize == nil {
-                        dragStartSize = currentSize()
+                        dragStartSize = popoverSize
                         dragStartMouse = mouse
                     }
                     guard let startSize = dragStartSize, let startMouse = dragStartMouse else { return }
@@ -347,10 +379,22 @@ private struct ResizeHandle: View {
                     dragStartMouse = nil
                 }
         )
-        .help("Drag to resize")
+        .help("Drag to resize (⌥⌘+ / ⌥⌘− / ⌥⌘0)")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Resize popover")
-        .accessibilityHint("Drag to resize the popover")
+        .accessibilityValue(accessibilitySizeValue)
+        .accessibilityHint("Drag to resize, or adjust to change popover size. Shortcuts: Option-Command-Plus, Minus, and Zero.")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                onStepResize(1)
+            case .decrement:
+                onStepResize(-1)
+            @unknown default:
+                break
+            }
+        }
+        .accessibilityAction(named: "Reset popover size", onResetSize)
     }
 }
 
