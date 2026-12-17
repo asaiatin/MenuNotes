@@ -101,6 +101,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
     var baseFontSize: CGFloat = 14
     var monospaced = false
     private var checkboxAccessibilityElements: [CheckboxAccessibilityElement] = []
+    private var pendingCheckboxRange: NSRange?
 
     private(set) var styleCache: StyleCache?
     private(set) var restyleCount = 0
@@ -160,7 +161,13 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        pendingCheckboxRange = nil
         if window != nil { SmartTextView.active = self }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        pendingCheckboxRange = nil
+        return super.resignFirstResponder()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -215,6 +222,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
         range editedRange: NSRange, changeInLength delta: Int
     ) {
         guard editedMask.contains(.editedCharacters) else { return }
+        pendingCheckboxRange = nil
         let range = (textStorage.string as NSString).paragraphRange(for: editedRange)
         restyle(textStorage, range: range)
         scheduleLinkDetection(for: range, editedRange: editedRange, delta: delta)
@@ -582,16 +590,42 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
     // MARK: Events
 
     override func mouseDown(with event: NSEvent) {
+        pendingCheckboxRange = nil
         if event.clickCount == 1, event.modifierFlags.intersection([.shift, .command]).isEmpty {
             let point = convert(event.locationInWindow, from: nil)
-            let index = characterIndexForInsertion(at: point)
-            if let box = checkboxRange(at: index) {
-                focus()
-                toggleCheckbox(at: box.location)
-                return
+            if bounds.contains(point) {
+                let index = characterIndexForInsertion(at: point)
+                if let box = checkboxRange(at: index),
+                   let boxRect = viewRect(forCharacterRange: box),
+                   boxRect.contains(point) {
+                    pendingCheckboxRange = box
+                    focus()
+                    return
+                }
             }
         }
         super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let pendingRange = pendingCheckboxRange else {
+            super.mouseUp(with: event)
+            return
+        }
+        pendingCheckboxRange = nil
+
+        let point = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(point),
+              let boxRect = viewRect(forCharacterRange: pendingRange),
+              boxRect.contains(point)
+        else {
+            return
+        }
+
+        let index = characterIndexForInsertion(at: point)
+        if checkboxRange(at: index) == pendingRange {
+            toggleCheckbox(at: pendingRange.location)
+        }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -701,21 +735,27 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
         }
     }
 
-    func screenRect(forCharacterRange charRange: NSRange) -> NSRect {
+    func viewRect(forCharacterRange charRange: NSRange) -> NSRect? {
         guard let layoutManager,
               let textContainer,
-              let window,
               charRange.location != NSNotFound,
               charRange.location >= 0,
               NSMaxRange(charRange) <= (string as NSString).length
         else {
-            return .zero
+            return nil
         }
         layoutManager.ensureLayout(for: textContainer)
         let glyphRange = layoutManager.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
         var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
         rect.origin.x += textContainerOrigin.x
         rect.origin.y += textContainerOrigin.y
+        return rect
+    }
+
+    func screenRect(forCharacterRange charRange: NSRange) -> NSRect {
+        guard let window, let rect = viewRect(forCharacterRange: charRange) else {
+            return .zero
+        }
         let rectInWindow = convert(rect, to: nil)
         return window.convertToScreen(rectInWindow)
     }

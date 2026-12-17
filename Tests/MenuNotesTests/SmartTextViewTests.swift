@@ -312,4 +312,169 @@ final class SmartTextViewTests: XCTestCase {
         XCTAssertGreaterThan(tv.linkDetectionGeneration, generationBeforeReload)
         XCTAssertEqual(tv.string, "Reloaded from disk")
     }
+
+    // MARK: Checkbox Pointer Cancellation
+
+    private func makeWindowedTextView(text: String) -> (NSWindow, SmartTextView) {
+        let tv = makeConfiguredTextView()
+        tv.string = text
+        let window = NSWindow(
+            contentRect: tv.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = tv
+        tv.layoutSubtreeIfNeeded()
+        return (window, tv)
+    }
+
+    private func makeMouseEvent(
+        type: NSEvent.EventType,
+        viewPoint: NSPoint,
+        in textView: SmartTextView,
+        window: NSWindow,
+        clickCount: Int = 1,
+        modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        let windowPoint = textView.convert(viewPoint, to: nil)
+        return try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: type,
+                location: windowPoint,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: clickCount,
+                pressure: type == .leftMouseDown ? 1.0 : 0.0
+            )
+        )
+    }
+
+    private func center(of range: NSRange, in textView: SmartTextView) throws -> NSPoint {
+        XCTAssertNotEqual(range.location, NSNotFound)
+        let rect = try XCTUnwrap(textView.viewRect(forCharacterRange: range))
+        return NSPoint(x: rect.midX, y: rect.midY)
+    }
+
+    func testCheckboxMouseDownDoesNotToggleImmediately() throws {
+        let (window, tv) = makeWindowedTextView(text: "- [ ] First task")
+        let boxRange = (tv.string as NSString).range(of: "[ ]")
+        let boxCenter = try center(of: boxRange, in: tv)
+
+        let downEvent = try makeMouseEvent(type: .leftMouseDown, viewPoint: boxCenter, in: tv, window: window)
+        tv.mouseDown(with: downEvent)
+
+        XCTAssertEqual(tv.string, "- [ ] First task")
+        XCTAssertTrue(window.firstResponder === tv)
+    }
+
+    func testCheckboxTogglesOnMouseUpInsideSameCheckbox() throws {
+        let (window, tv) = makeWindowedTextView(text: "- [ ] First task")
+        let boxRange = (tv.string as NSString).range(of: "[ ]")
+        let boxCenter = try center(of: boxRange, in: tv)
+
+        tv.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, viewPoint: boxCenter, in: tv, window: window))
+        XCTAssertEqual(tv.string, "- [ ] First task")
+
+        tv.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, viewPoint: boxCenter, in: tv, window: window))
+        XCTAssertEqual(tv.string, "- [x] First task")
+
+        let checkedRange = (tv.string as NSString).range(of: "[x]")
+        let checkedCenter = try center(of: checkedRange, in: tv)
+        tv.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, viewPoint: checkedCenter, in: tv, window: window))
+        XCTAssertEqual(tv.string, "- [x] First task")
+
+        tv.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, viewPoint: checkedCenter, in: tv, window: window))
+        XCTAssertEqual(tv.string, "- [ ] First task")
+    }
+
+    func testCheckboxToggleCancelledWhenReleasedOutsideCheckbox() throws {
+        let initial = "- [ ] First task\n- [ ] Second task"
+        let (window, tv) = makeWindowedTextView(text: initial)
+        let ns = tv.string as NSString
+
+        let firstBoxRange = ns.range(of: "[ ]")
+        let secondBoxRange = ns.range(of: "[ ]", options: .backwards)
+        let textRange = ns.range(of: "First")
+
+        let firstBoxCenter = try center(of: firstBoxRange, in: tv)
+        let secondBoxCenter = try center(of: secondBoxRange, in: tv)
+        let textCenter = try center(of: textRange, in: tv)
+
+        // Drag off to adjacent text on the same line.
+        tv.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, viewPoint: firstBoxCenter, in: tv, window: window))
+        tv.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, viewPoint: textCenter, in: tv, window: window))
+        XCTAssertEqual(tv.string, initial)
+
+        // A subsequent stray mouseUp inside the checkbox must not toggle.
+        tv.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, viewPoint: firstBoxCenter, in: tv, window: window))
+        XCTAssertEqual(tv.string, initial)
+
+        // Drag off from the first checkbox onto a different checkbox.
+        tv.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, viewPoint: firstBoxCenter, in: tv, window: window))
+        tv.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, viewPoint: secondBoxCenter, in: tv, window: window))
+        XCTAssertEqual(tv.string, initial)
+    }
+
+    func testCheckboxToggleCancelledWhenReleasedOutOfBounds() throws {
+        let initial = "- [ ] First task"
+        let (window, tv) = makeWindowedTextView(text: initial)
+        let boxRange = (tv.string as NSString).range(of: "[ ]")
+        let boxCenter = try center(of: boxRange, in: tv)
+
+        let cancelPoints = [
+            NSPoint(x: boxCenter.x, y: -10),
+            NSPoint(x: boxCenter.x, y: tv.bounds.maxY + 10),
+            NSPoint(x: -10, y: boxCenter.y),
+            NSPoint(x: 2, y: boxCenter.y),
+            NSPoint(x: boxCenter.x, y: tv.bounds.maxY - 10),
+        ]
+
+        for releasePoint in cancelPoints {
+            tv.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, viewPoint: boxCenter, in: tv, window: window))
+            tv.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, viewPoint: releasePoint, in: tv, window: window))
+            XCTAssertEqual(tv.string, initial, "Release at \(releasePoint) should cancel checkbox toggle")
+        }
+    }
+
+    func testCheckboxToggleCancelledByTextMutationBeforeRelease() throws {
+        let (window, tv) = makeWindowedTextView(text: "- [ ] First task")
+        let boxRange = (tv.string as NSString).range(of: "[ ]")
+        let boxCenter = try center(of: boxRange, in: tv)
+
+        tv.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, viewPoint: boxCenter, in: tv, window: window))
+
+        let storage = try XCTUnwrap(tv.textStorage)
+        storage.replaceCharacters(in: NSRange(location: storage.length, length: 0), with: " updated")
+
+        tv.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, viewPoint: boxCenter, in: tv, window: window))
+        XCTAssertEqual(tv.string, "- [ ] First task updated")
+    }
+
+    func testCheckboxToggleCancelledByFocusAndWindowLossBeforeRelease() throws {
+        let initial = "- [ ] First task"
+        let (window, tv) = makeWindowedTextView(text: initial)
+        let boxRange = (tv.string as NSString).range(of: "[ ]")
+        let boxCenter = try center(of: boxRange, in: tv)
+
+        // Focus loss via resignFirstResponder() cancels pending press.
+        tv.mouseDown(with: try makeMouseEvent(type: .leftMouseDown, viewPoint: boxCenter, in: tv, window: window))
+        XCTAssertTrue(window.firstResponder === tv)
+        window.makeFirstResponder(nil)
+        tv.mouseUp(with: try makeMouseEvent(type: .leftMouseUp, viewPoint: boxCenter, in: tv, window: window))
+        XCTAssertEqual(tv.string, initial)
+
+        // Window removal via viewDidMoveToWindow() cancels pending press.
+        let downEvent = try makeMouseEvent(type: .leftMouseDown, viewPoint: boxCenter, in: tv, window: window)
+        let upEvent = try makeMouseEvent(type: .leftMouseUp, viewPoint: boxCenter, in: tv, window: window)
+        tv.mouseDown(with: downEvent)
+        tv.removeFromSuperview()
+        window.contentView = tv
+        tv.layoutSubtreeIfNeeded()
+        tv.mouseUp(with: upEvent)
+        XCTAssertEqual(tv.string, initial)
+    }
 }
