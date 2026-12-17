@@ -19,7 +19,7 @@ enum MenuNotesApp {
 final class UIState: ObservableObject {
     @Published var pinned = false { didSet { onPinChange?(pinned) } }
     @Published var launchAtLogin = LoginItem.isEnabled
-    var popoverSize: NSSize = Settings.defaultPopoverSize
+    @Published var popoverSize: NSSize = Settings.defaultPopoverSize
     var onPinChange: ((Bool) -> Void)?
     var onResize: ((NSSize) -> Void)?
     var close: () -> Void = {}
@@ -31,6 +31,19 @@ final class UIState: ObservableObject {
 
     func toggleLaunchAtLogin() {
         setLaunchAtLogin(!launchAtLogin)
+    }
+
+    func adjustPopoverSize(steps: CGFloat) {
+        let delta = NSSize(
+            width: Settings.popoverResizeStep.width * steps,
+            height: Settings.popoverResizeStep.height * steps
+        )
+        let next = Settings.adjustedPopoverSize(from: popoverSize, delta: delta)
+        onResize?(next)
+    }
+
+    func resetPopoverSize() {
+        onResize?(Settings.defaultPopoverSize)
     }
 }
 

@@ -57,6 +57,11 @@ enum MainMenu {
         notes.addItem(ActionMenuItem("Smaller Text", key: "-") { Settings.adjustFontSize(-1) })
         notes.addItem(ActionMenuItem("Default Text Size", key: "0") { Settings.resetFontSize() })
         notes.addItem(.separator())
+        notes.addItem(ActionMenuItem("Larger Window", key: "=", modifiers: [.command, .option]) { ui.adjustPopoverSize(steps: 1) })
+        notes.addItem(ActionMenuItem("Larger Window", key: "+", modifiers: [.command, .option]) { ui.adjustPopoverSize(steps: 1) })
+        notes.addItem(ActionMenuItem("Smaller Window", key: "-", modifiers: [.command, .option]) { ui.adjustPopoverSize(steps: -1) })
+        notes.addItem(ActionMenuItem("Default Window Size", key: "0", modifiers: [.command, .option]) { ui.resetPopoverSize() })
+        notes.addItem(.separator())
         notes.addItem(ActionMenuItem("Launch at Login", key: "l", modifiers: [.command, .shift]) { ui.toggleLaunchAtLogin() })
         add(notes, to: main)
 
@@ -86,6 +91,7 @@ enum Settings {
 
     static let defaultPopoverSize = NSSize(width: 400, height: 480)
     static let minPopoverSize = NSSize(width: 320, height: 360)
+    static let popoverResizeStep = NSSize(width: 40, height: 48)
 
     static func clampedFontSize(_ size: Double) -> Double {
         let value = size.isFinite ? size : defaultFontSize
@@ -109,6 +115,20 @@ enum Settings {
         return NSSize(
             width: min(maxWidth, max(minPopoverSize.width, rawWidth)),
             height: min(maxHeight, max(minPopoverSize.height, rawHeight))
+        )
+    }
+
+    static func adjustedPopoverSize(
+        from size: NSSize,
+        delta: NSSize,
+        within visibleFrame: NSRect? = nil
+    ) -> NSSize {
+        let base = clampedPopoverSize(size, within: visibleFrame)
+        let deltaWidth = delta.width.isFinite ? delta.width : 0
+        let deltaHeight = delta.height.isFinite ? delta.height : 0
+        return clampedPopoverSize(
+            NSSize(width: base.width + deltaWidth, height: base.height + deltaHeight),
+            within: visibleFrame
         )
     }
 

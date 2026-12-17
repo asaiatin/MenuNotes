@@ -81,4 +81,82 @@ final class SettingsTests: XCTestCase {
         let smallScreen = NSRect(x: 0, y: 0, width: 640, height: 500)
         XCTAssertEqual(Settings.savedPopoverSize(within: smallScreen, defaults: defaults), NSSize(width: 640, height: 500))
     }
+
+    func testAdjustedPopoverSizeStepsAndClampsWithinBounds() {
+        let screen = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let grow = Settings.popoverResizeStep
+        let shrink = NSSize(width: -Settings.popoverResizeStep.width, height: -Settings.popoverResizeStep.height)
+
+        // Step growth from default size
+        let grown = Settings.adjustedPopoverSize(from: Settings.defaultPopoverSize, delta: grow, within: screen)
+        XCTAssertEqual(
+            grown,
+            NSSize(
+                width: Settings.defaultPopoverSize.width + Settings.popoverResizeStep.width,
+                height: Settings.defaultPopoverSize.height + Settings.popoverResizeStep.height
+            )
+        )
+
+        // Step shrinkage from default size
+        let shrunk = Settings.adjustedPopoverSize(from: Settings.defaultPopoverSize, delta: shrink, within: screen)
+        XCTAssertEqual(
+            shrunk,
+            NSSize(
+                width: Settings.defaultPopoverSize.width - Settings.popoverResizeStep.width,
+                height: Settings.defaultPopoverSize.height - Settings.popoverResizeStep.height
+            )
+        )
+
+        // Lower clamping at minPopoverSize
+        let nearMin = NSSize(width: Settings.minPopoverSize.width + 10, height: Settings.minPopoverSize.height + 10)
+        XCTAssertEqual(
+            Settings.adjustedPopoverSize(from: nearMin, delta: shrink, within: screen),
+            Settings.minPopoverSize
+        )
+        XCTAssertEqual(
+            Settings.adjustedPopoverSize(from: Settings.minPopoverSize, delta: shrink, within: screen),
+            Settings.minPopoverSize
+        )
+
+        // Upper clamping at visibleFrame
+        let nearMax = NSSize(width: 780, height: 580)
+        XCTAssertEqual(
+            Settings.adjustedPopoverSize(from: nearMax, delta: grow, within: screen),
+            NSSize(width: 800, height: 600)
+        )
+        XCTAssertEqual(
+            Settings.adjustedPopoverSize(from: NSSize(width: 800, height: 600), delta: grow, within: screen),
+            NSSize(width: 800, height: 600)
+        )
+
+        // Oversized starting size clamps before applying shrink step
+        XCTAssertEqual(
+            Settings.adjustedPopoverSize(from: NSSize(width: 1000, height: 800), delta: shrink, within: screen),
+            NSSize(
+                width: 800 - Settings.popoverResizeStep.width,
+                height: 600 - Settings.popoverResizeStep.height
+            )
+        )
+
+        // Non-finite delta leaves clamped base size unchanged
+        XCTAssertEqual(
+            Settings.adjustedPopoverSize(from: Settings.defaultPopoverSize, delta: NSSize(width: .nan, height: .infinity), within: screen),
+            Settings.defaultPopoverSize
+        )
+    }
+
+    func testResetPopoverSizeRestoresDefault() {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let resized = Settings.adjustedPopoverSize(
+            from: Settings.defaultPopoverSize,
+            delta: Settings.popoverResizeStep,
+            within: screen
+        )
+        Settings.savePopoverSize(resized, within: screen, defaults: defaults)
+        XCTAssertEqual(Settings.savedPopoverSize(within: screen, defaults: defaults), resized)
+
+        let reset = Settings.savePopoverSize(Settings.defaultPopoverSize, within: screen, defaults: defaults)
+        XCTAssertEqual(reset, Settings.defaultPopoverSize)
+        XCTAssertEqual(Settings.savedPopoverSize(within: screen, defaults: defaults), Settings.defaultPopoverSize)
+    }
 }
