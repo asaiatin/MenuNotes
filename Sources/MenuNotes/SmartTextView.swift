@@ -239,7 +239,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
                 storage.addAttribute(.font, value: styles.headingFont(forLevel: level), range: lineRange)
                 storage.addAttribute(.foregroundColor, value: ThemeColors.headingMarkerNSColor, range: abs(m.range(at: 1)))
             } else if let m = Markdown.listItem.firstMatch(in: line, range: all) {
-                storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: abs(m.range(at: 2)))
+                storage.addAttribute(.foregroundColor, value: ThemeColors.listMarkerNSColor, range: abs(m.range(at: 2)))
                 let box = m.range(at: 4)
                 if box.location != NSNotFound {
                     let boxRange = abs(NSRange(location: box.location, length: 3))
@@ -254,7 +254,7 @@ final class SmartTextView: NSTextView, NSTextStorageDelegate {
                     }
                 }
             } else if Markdown.quote.firstMatch(in: line, range: all) != nil {
-                storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: lineRange)
+                storage.addAttribute(.foregroundColor, value: ThemeColors.blockquoteTextNSColor, range: lineRange)
             }
 
             for m in Markdown.inlineCode.matches(in: line, range: all) {

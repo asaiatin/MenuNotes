@@ -214,10 +214,25 @@ private struct TabPill: View {
     let isSelected: Bool
     let select: () -> Void
     let delete: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var hovering = false
     @ScaledMetric(relativeTo: .callout) private var maxTabWidth: CGFloat = 120
     @ScaledMetric(relativeTo: .callout) private var horizontalPadding: CGFloat = 10
     @ScaledMetric(relativeTo: .callout) private var verticalPadding: CGFloat = 5
+
+    private var titleColor: Color {
+        if isSelected {
+            return Color.primary
+        }
+        return ThemeColors.color(
+            for: .unselectedTabText,
+            colorScheme: colorScheme,
+            contrast: colorSchemeContrast,
+            reduceTransparency: reduceTransparency
+        )
+    }
 
     var body: some View {
         Button(action: select) {
@@ -226,7 +241,7 @@ private struct TabPill: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: maxTabWidth)
-                .foregroundStyle(isSelected ? .primary : .secondary)
+                .foregroundStyle(titleColor)
                 .padding(.horizontal, horizontalPadding)
                 .padding(.vertical, verticalPadding)
                 .background(

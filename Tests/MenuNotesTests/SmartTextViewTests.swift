@@ -113,6 +113,10 @@ final class SmartTextViewTests: XCTestCase {
         XCTAssertTrue(headingFont === cache.headingFont(forLevel: 1))
         XCTAssertEqual(hashColor, ThemeColors.headingMarkerNSColor)
 
+        let listItemRange = ns.range(of: "- [x] Done item")
+        let listMarkerColor = storage.attribute(.foregroundColor, at: listItemRange.location, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(listMarkerColor, ThemeColors.listMarkerNSColor)
+
         let doneRange = ns.range(of: "Done item")
         let strike = storage.attribute(.strikethroughStyle, at: doneRange.location, effectiveRange: nil) as? Int
         let doneColor = storage.attribute(.foregroundColor, at: doneRange.location, effectiveRange: nil) as? NSColor
@@ -125,7 +129,7 @@ final class SmartTextViewTests: XCTestCase {
 
         let quoteRange = ns.range(of: "> A quote")
         let quoteColor = storage.attribute(.foregroundColor, at: quoteRange.location + 2, effectiveRange: nil) as? NSColor
-        XCTAssertEqual(quoteColor, NSColor.secondaryLabelColor)
+        XCTAssertEqual(quoteColor, ThemeColors.blockquoteTextNSColor)
 
         let codeRange = ns.range(of: "`code`")
         let codeFont = storage.attribute(.font, at: codeRange.location + 1, effectiveRange: nil) as? NSFont

@@ -133,4 +133,78 @@ final class ThemeColorsTests: XCTestCase {
             }
         }
     }
+
+    private func hoveredUnselectedTabSurface(in context: ThemeColors.AppearanceContext) -> ThemeColors.RGBAColor {
+        let baseSurface = ThemeColors.referenceSurface(in: context)
+        let hoverOverlay = context.isDark
+            ? ThemeColors.RGBAColor(red: 1, green: 1, blue: 1, alpha: 0.05)
+            : ThemeColors.RGBAColor(red: 0, green: 0, blue: 0, alpha: 0.05)
+        return hoverOverlay.composited(over: baseSurface)
+    }
+
+    func testUnselectedTabTextMeetsWCAGOverHoveredSurface() {
+        for isDark in [false, true] {
+            for increaseContrast in [false, true] {
+                for reduceTransparency in [false, true] {
+                    let context = ThemeColors.AppearanceContext(
+                        isDark: isDark,
+                        increaseContrast: increaseContrast,
+                        reduceTransparency: reduceTransparency
+                    )
+                    let hoveredSurface = hoveredUnselectedTabSurface(in: context)
+                    let foreground = ThemeColors.rgba(for: .unselectedTabText, in: context)
+                    let ratio = foreground.contrastRatio(against: hoveredSurface)
+                    let threshold = increaseContrast ? Self.wcagAAAEnhanced : Self.wcagAAMinimum
+
+                    XCTAssertGreaterThanOrEqual(
+                        ratio,
+                        threshold,
+                        "Role unselectedTabText over hovered surface in \(context) measured \(String(format: "%.2f", ratio)):1, below \(threshold):1"
+                    )
+                }
+            }
+        }
+    }
+
+    func testDynamicUnselectedTabNSColorMeetsWCAGOverHoveredSurface() throws {
+        let cases: [(NSAppearance.Name, Bool, Double)] = [
+            (.aqua, false, Self.wcagAAMinimum),
+            (.vibrantLight, false, Self.wcagAAMinimum),
+            (.darkAqua, true, Self.wcagAAMinimum),
+            (.vibrantDark, true, Self.wcagAAMinimum),
+            (.accessibilityHighContrastAqua, false, Self.wcagAAAEnhanced),
+            (.accessibilityHighContrastVibrantLight, false, Self.wcagAAAEnhanced),
+            (.accessibilityHighContrastDarkAqua, true, Self.wcagAAAEnhanced),
+            (.accessibilityHighContrastVibrantDark, true, Self.wcagAAAEnhanced),
+        ]
+
+        for (appearanceName, isDark, minimumRatio) in cases {
+            let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+            let context = ThemeColors.AppearanceContext(
+                isDark: isDark,
+                increaseContrast: minimumRatio >= Self.wcagAAAEnhanced,
+                reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            )
+            let hoveredSurface = hoveredUnselectedTabSurface(in: context)
+            let dynamicColor = ThemeColors.unselectedTabTextNSColor
+            var resolved: ThemeColors.RGBAColor?
+            appearance.performAsCurrentDrawingAppearance {
+                if let srgb = dynamicColor.usingColorSpace(.sRGB) {
+                    resolved = ThemeColors.RGBAColor(
+                        red: Double(srgb.redComponent),
+                        green: Double(srgb.greenComponent),
+                        blue: Double(srgb.blueComponent),
+                        alpha: Double(srgb.alphaComponent)
+                    )
+                }
+            }
+            let rgba = try XCTUnwrap(resolved, "Failed to resolve unselectedTabText for \(appearanceName.rawValue)")
+            let ratio = rgba.contrastRatio(against: hoveredSurface)
+            XCTAssertGreaterThanOrEqual(
+                ratio,
+                minimumRatio,
+                "Dynamic NSColor unselectedTabText over hovered surface for \(appearanceName.rawValue) measured \(String(format: "%.2f", ratio)):1"
+            )
+        }
+    }
 }
