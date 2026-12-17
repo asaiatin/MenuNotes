@@ -12,6 +12,9 @@ enum ThemeColors {
         case headingMarker
         case checkedCheckbox
         case completedTaskText
+        case unselectedTabText
+        case listMarker
+        case blockquoteText
     }
 
     struct RGBAColor: Equatable, Hashable, Sendable {
@@ -43,20 +46,21 @@ enum ThemeColors {
             return 0.2126 * linearize(red) + 0.7152 * linearize(green) + 0.0722 * linearize(blue)
         }
 
+        /// Returns this color alpha-composited over an opaque `background` in sRGB.
+        func composited(over background: RGBAColor) -> RGBAColor {
+            guard alpha < 1.0 else { return self }
+            let inv = 1.0 - alpha
+            return RGBAColor(
+                red: red * alpha + background.red * inv,
+                green: green * alpha + background.green * inv,
+                blue: blue * alpha + background.blue * inv,
+                alpha: 1.0
+            )
+        }
+
         /// WCAG 2.2 contrast ratio of this foreground color composited over `background`.
         func contrastRatio(against background: RGBAColor) -> Double {
-            let composited: RGBAColor
-            if alpha < 1.0 {
-                let inv = 1.0 - alpha
-                composited = RGBAColor(
-                    red: red * alpha + background.red * inv,
-                    green: green * alpha + background.green * inv,
-                    blue: blue * alpha + background.blue * inv,
-                    alpha: 1.0
-                )
-            } else {
-                composited = self
-            }
+            let composited = composited(over: background)
             let l1 = composited.relativeLuminance
             let l2 = background.relativeLuminance
             return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
@@ -156,6 +160,18 @@ enum ThemeColors {
             return RGBAColor(red: 0.36, green: 0.37, blue: 0.39)
         case (false, false, true, .completedTaskText):
             return RGBAColor(red: 0.38, green: 0.39, blue: 0.41)
+        case (false, false, false, .unselectedTabText):
+            return RGBAColor(red: 0.31, green: 0.32, blue: 0.35)
+        case (false, false, true, .unselectedTabText):
+            return RGBAColor(red: 0.33, green: 0.34, blue: 0.37)
+        case (false, false, false, .listMarker):
+            return RGBAColor(red: 0.34, green: 0.35, blue: 0.38)
+        case (false, false, true, .listMarker):
+            return RGBAColor(red: 0.36, green: 0.37, blue: 0.40)
+        case (false, false, false, .blockquoteText):
+            return RGBAColor(red: 0.33, green: 0.35, blue: 0.38)
+        case (false, false, true, .blockquoteText):
+            return RGBAColor(red: 0.35, green: 0.37, blue: 0.40)
 
         // Light Mode — Increase Contrast (>= 7.0:1)
         case (false, true, false, .footerMetadata):
@@ -174,6 +190,18 @@ enum ThemeColors {
             return RGBAColor(red: 0.17, green: 0.17, blue: 0.19)
         case (false, true, true, .completedTaskText):
             return RGBAColor(red: 0.18, green: 0.18, blue: 0.20)
+        case (false, true, false, .unselectedTabText):
+            return RGBAColor(red: 0.11, green: 0.12, blue: 0.14)
+        case (false, true, true, .unselectedTabText):
+            return RGBAColor(red: 0.12, green: 0.13, blue: 0.15)
+        case (false, true, false, .listMarker):
+            return RGBAColor(red: 0.14, green: 0.15, blue: 0.17)
+        case (false, true, true, .listMarker):
+            return RGBAColor(red: 0.15, green: 0.16, blue: 0.18)
+        case (false, true, false, .blockquoteText):
+            return RGBAColor(red: 0.13, green: 0.14, blue: 0.17)
+        case (false, true, true, .blockquoteText):
+            return RGBAColor(red: 0.14, green: 0.15, blue: 0.18)
 
         // Dark Mode — Standard Contrast (>= 4.5:1)
         case (true, false, false, .footerMetadata):
@@ -192,6 +220,18 @@ enum ThemeColors {
             return RGBAColor(red: 0.69, green: 0.70, blue: 0.73)
         case (true, false, true, .completedTaskText):
             return RGBAColor(red: 0.67, green: 0.68, blue: 0.71)
+        case (true, false, false, .unselectedTabText):
+            return RGBAColor(red: 0.74, green: 0.75, blue: 0.78)
+        case (true, false, true, .unselectedTabText):
+            return RGBAColor(red: 0.72, green: 0.73, blue: 0.76)
+        case (true, false, false, .listMarker):
+            return RGBAColor(red: 0.71, green: 0.73, blue: 0.77)
+        case (true, false, true, .listMarker):
+            return RGBAColor(red: 0.69, green: 0.71, blue: 0.75)
+        case (true, false, false, .blockquoteText):
+            return RGBAColor(red: 0.72, green: 0.74, blue: 0.78)
+        case (true, false, true, .blockquoteText):
+            return RGBAColor(red: 0.70, green: 0.72, blue: 0.76)
 
         // Dark Mode — Increase Contrast (>= 7.0:1)
         case (true, true, false, .footerMetadata):
@@ -210,6 +250,18 @@ enum ThemeColors {
             return RGBAColor(red: 0.89, green: 0.90, blue: 0.92)
         case (true, true, true, .completedTaskText):
             return RGBAColor(red: 0.87, green: 0.88, blue: 0.90)
+        case (true, true, false, .unselectedTabText):
+            return RGBAColor(red: 0.94, green: 0.95, blue: 0.97)
+        case (true, true, true, .unselectedTabText):
+            return RGBAColor(red: 0.92, green: 0.93, blue: 0.95)
+        case (true, true, false, .listMarker):
+            return RGBAColor(red: 0.91, green: 0.92, blue: 0.95)
+        case (true, true, true, .listMarker):
+            return RGBAColor(red: 0.89, green: 0.90, blue: 0.93)
+        case (true, true, false, .blockquoteText):
+            return RGBAColor(red: 0.92, green: 0.93, blue: 0.96)
+        case (true, true, true, .blockquoteText):
+            return RGBAColor(red: 0.90, green: 0.91, blue: 0.94)
         }
     }
 
@@ -236,6 +288,9 @@ enum ThemeColors {
     static let headingMarkerNSColor: NSColor = nsColor(for: .headingMarker)
     static let checkedCheckboxNSColor: NSColor = nsColor(for: .checkedCheckbox)
     static let completedTaskTextNSColor: NSColor = nsColor(for: .completedTaskText)
+    static let unselectedTabTextNSColor: NSColor = nsColor(for: .unselectedTabText)
+    static let listMarkerNSColor: NSColor = nsColor(for: .listMarker)
+    static let blockquoteTextNSColor: NSColor = nsColor(for: .blockquoteText)
 
     // MARK: - SwiftUI Colors
 
@@ -257,4 +312,7 @@ enum ThemeColors {
     static var headingMarker: Color { color(for: .headingMarker) }
     static var checkedCheckbox: Color { color(for: .checkedCheckbox) }
     static var completedTaskText: Color { color(for: .completedTaskText) }
+    static var unselectedTabText: Color { color(for: .unselectedTabText) }
+    static var listMarker: Color { color(for: .listMarker) }
+    static var blockquoteText: Color { color(for: .blockquoteText) }
 }
